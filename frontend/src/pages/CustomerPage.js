@@ -35,6 +35,7 @@ import {
 import AlertComponent from "../components/AlertComponent";
 import ConfirmModal from "../components/ConfirmModal";
 import AvatarBadge from "../components/AvatarBadge";
+import { caseOnChange, titleCaseName } from "../components/titleCase";
 
 const formatLKR = (amount) =>
   new Intl.NumberFormat("en-LK", { style: "currency", currency: "LKR", minimumFractionDigits: 0, maximumFractionDigits: 0 }).format(amount);
@@ -123,7 +124,7 @@ const CustomerModal = ({ customer, onClose, onSaved }) => {
               />
             </div>
             <div className="flex-1 min-w-0">
-              <Field label="Full Name *" id="cust-name" value={form.name} onChange={e => setForm(p => ({ ...p, name: e.target.value }))} placeholder="e.g. John Doe" />
+              <Field label="Full Name *" id="cust-name" value={form.name} onChange={caseOnChange(titleCaseName, name => setForm(p => ({ ...p, name })))} placeholder="e.g. John Doe" />
             </div>
           </div>
           <Field label="Phone" id="cust-phone" value={form.phone} onChange={e => setForm(p => ({ ...p, phone: e.target.value }))} placeholder="e.g. 077 123 4567" />

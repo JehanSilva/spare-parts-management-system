@@ -856,7 +856,11 @@ class SupplierCheque(models.Model):
         constraints = [
             # A cheque number is written once, whatever the case. The views
             # check this first for a friendly message; this is the backstop.
-            models.UniqueConstraint(Lower('cheque_number'), name='unique_cheque_number_ci'),
+            # Cash payments have no number, so blanks are left out.
+            models.UniqueConstraint(
+                Lower('cheque_number'), name='unique_cheque_number_ci',
+                condition=~models.Q(cheque_number=''),
+            ),
         ]
 
     @classmethod

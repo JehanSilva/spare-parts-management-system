@@ -33,6 +33,7 @@ import {
 import { useParts } from "../context/PartsContext";
 import SupplierSelect from "./forms/SupplierSelect";
 import CopyButton from "./CopyButton";
+import TruncatedChip from "./TruncatedChip";
 
 const formatLKR = (val) =>
   `LKR ${parseFloat(val || 0).toLocaleString("en-LK", {
@@ -994,13 +995,11 @@ const PartDetailsView = ({ part, onClose, onPartUpdated, onRestock, onOpenPart }
             <div className="flex flex-wrap gap-2 mt-3">
               {part.compatible_vehicles && part.compatible_vehicles.length > 0 ? (
                 part.compatible_vehicles.map((v, i) => (
-                  <span
+                  <TruncatedChip
                     key={i}
-                    className="text-xs bg-gray-100 text-gray-700 px-2.5 py-1.5 rounded-md border border-gray-200 truncate max-w-[150px]"
-                    title={renderVehicleName(v)}
-                  >
-                    {renderVehicleName(v)}
-                  </span>
+                    text={renderVehicleName(v)}
+                    className="text-xs bg-gray-100 text-gray-700 px-2.5 py-1.5 rounded-md border border-gray-200 max-w-[150px]"
+                  />
                 ))
               ) : (
                 <span className="text-sm text-gray-500 italic">Universal Fit / No specific vehicles</span>

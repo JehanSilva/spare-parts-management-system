@@ -424,13 +424,13 @@ const RepairServicesPage = () => {
   const [services, setServices] = useState([]);
   const [loading, setLoading] = useState(true);
   const [saveLoading, setSaveLoading] = useState(false);
+  // One search shared by both tabs, so switching tabs keeps what was typed.
   const [searchTerm, setSearchTerm] = useState("");
   // "services" = the saved catalogue, "history" = Past Charges.
   const [tab, setTab] = useState("services");
-  const [historyQuery, setHistoryQuery] = useState("");
 
   const openHistoryFor = (name) => {
-    setHistoryQuery(name);
+    setSearchTerm(name);
     setTab("history");
   };
 
@@ -646,7 +646,7 @@ const RepairServicesPage = () => {
       </div>
 
       {tab === "history" ? (
-        <PastChargesPanel query={historyQuery} onQueryChange={setHistoryQuery} />
+        <PastChargesPanel query={searchTerm} onQueryChange={setSearchTerm} />
       ) : (
       <>
       <div className="relative mb-6 w-full md:max-w-md">

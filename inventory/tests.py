@@ -4489,3 +4489,77 @@ class LabourCostTest(TestCase):
         cart = self.client.post(reverse('reverse_sale', args=[sale["id"]])).data
         labour = next(i for i in cart["items"] if i.get("item_type") == "LABOR")
         self.assertEqual(labour["cost"], 3000.0)
+
+
+class PartSupplierComparisonAPITest(TestCase):
+    """Suppliers page "By part": who supplies parts matching a name, and how they compare."""
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=User.objects.create_user(username="cmpuser", password="password"))
+        self.lanka = Supplier.objects.create(name="Lanka Parts")
+        self.motor = Supplier.objects.create(name="Motor Tech")
+        self.idle = Supplier.objects.create(name="Idle Supplier")
+        self.bosch = Part.objects.create(name="Air Filter", part_number="AF-B", brand="Bosch",
+                                         buy_price=500, sell_price=800, supplier=self.idle)
+        self.denso = Part.objects.create(name="Air Filter", part_number="AF-D", brand="Denso",
+                                         buy_price=450, sell_price=750)
+        self.other = Part.objects.create(name="Oil Filter", part_number="OF-1", buy_price=300, sell_price=500)
+        now = timezone.now()
+
+        def restock(part, supplier, qty, price, days_ago, returned=0, status_=RestockRecord.STATUS_ACTIVE):
+            RestockRecord.objects.create(
+                part=part, supplier=supplier, quantity=qty, buy_price=price,
+                restocked_at=now - timedelta(days=days_ago), returned_quantity=returned, status=status_,
+            )
+
+        restock(self.bosch, self.lanka, 20, 520, 30)
+        restock(self.bosch, self.lanka, 10, 540, 5, returned=2, status_=RestockRecord.STATUS_PARTIALLY_RETURNED)
+        # Cheapest ever, but fully returned: counts as a return, not a price.
+        restock(self.denso, self.motor, 5, 300, 20, returned=5, status_=RestockRecord.STATUS_FULLY_RETURNED)
+        restock(self.denso, self.motor, 8, 460, 10)
+        restock(self.denso, self.motor, 6, 480, 2)
+        restock(self.other, self.motor, 50, 100, 1)  # not an air filter
+
+    def _get(self, q):
+        response = self.client.get(reverse('part_supplier_comparison'), {"q": q})
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        return response.data
+
+    def test_compares_suppliers_across_matching_parts(self):
+        data = self._get("air filter")
+        self.assertEqual({p["part_number"] for p in data["parts"]}, {"AF-B", "AF-D"})
+        rows = {r["name"]: r for r in data["suppliers"]}
+        self.assertEqual([r["name"] for r in data["suppliers"]], ["Lanka Parts", "Motor Tech", "Idle Supplier"])
+
+        lanka = rows["Lanka Parts"]
+        self.assertEqual(lanka["units_supplied"], 28)
+        self.assertEqual(lanka["units_returned"], 2)
+        self.assertEqual(lanka["deliveries"], 2)
+        self.assertEqual(lanka["total_spent"], "14720.00")  # 20*520 + 8*540
+        self.assertEqual(lanka["lowest_price"]["price"], "520.00")
+        self.assertEqual(lanka["latest_price"]["price"], "540.00")
+        self.assertEqual(lanka["latest_price"]["brand"], "Bosch")
+
+        motor = rows["Motor Tech"]
+        self.assertEqual(motor["units_supplied"], 14)  # 0 + 8 + 6; oil filter excluded
+        self.assertEqual(motor["units_returned"], 5)
+        self.assertEqual(motor["lowest_price"]["price"], "460.00")  # 300 batch was fully returned
+        self.assertEqual(motor["latest_price"]["price"], "480.00")
+        self.assertEqual(len(motor["parts"]), 1)
+
+        idle = rows["Idle Supplier"]
+        self.assertEqual(idle["units_supplied"], 0)
+        self.assertEqual(idle["current_for"], [str(self.bosch.pk)])
+        self.assertIsNone(idle["lowest_price"])
+
+        self.assertEqual(data["highlights"], {
+            "most_supplied": self.lanka.pk,
+            "cheapest_ever": self.motor.pk,
+            "cheapest_latest": self.motor.pk,
+        })
+
+    def test_matches_part_number_and_ignores_short_queries(self):
+        self.assertEqual([p["part_number"] for p in self._get("AF-D")["parts"]], ["AF-D"])
+        self.assertEqual(self._get("a")["suppliers"], [])
+        self.assertEqual(self._get("no such part")["parts"], [])

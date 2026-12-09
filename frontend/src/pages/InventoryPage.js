@@ -37,6 +37,7 @@ import CopyButton from "../components/CopyButton";
 import AlertComponent from "../components/AlertComponent";
 import ConfirmModal from "../components/ConfirmModal";
 import PartDetailsModal from "../components/PartDetailsModal";
+import TruncatedChip from "../components/TruncatedChip";
 import bulkUploadTemplate from "../assets/template/bulk upload template.xlsx";
 
 // --- SIMPLE REORDER LIST PDF (for out-of-stock — send to suppliers) ---
@@ -1721,12 +1722,11 @@ const InventoryPage = () => {
                       {part.compatible_vehicles &&
                       part.compatible_vehicles.length > 0 ? (
                         part.compatible_vehicles.slice(0, 3).map((v, i) => (
-                          <span
+                          <TruncatedChip
                             key={i}
-                            className="text-[10px] bg-gray-100 text-gray-600 px-1.5 py-0.5 rounded border border-gray-200 truncate max-w-[100px]"
-                          >
-                            {renderVehicleName(v)}
-                          </span>
+                            text={renderVehicleName(v)}
+                            className="text-[10px] bg-gray-100 text-gray-600 px-1.5 py-0.5 rounded border border-gray-200 max-w-[100px]"
+                          />
                         ))
                       ) : (
                         <span className="text-[10px] text-gray-400 italic">

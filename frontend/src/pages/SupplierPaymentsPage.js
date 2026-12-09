@@ -51,6 +51,7 @@ import AlertComponent from "../components/AlertComponent";
 import ConfirmModal from "../components/ConfirmModal";
 import { apiErrorMessage } from "../components/apiErrorMessage";
 import SupplierSelect from "../components/forms/SupplierSelect";
+import { shopNowLocal } from "../services/clock";
 
 // --- helpers ---
 
@@ -62,7 +63,7 @@ const formatDate = (value) =>
     ? new Date(`${String(value).slice(0, 10)}T00:00:00`).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })
     : "—";
 
-const localISO = (d = new Date()) =>
+const localISO = (d = shopNowLocal()) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
 const addDays = (iso, days) => {

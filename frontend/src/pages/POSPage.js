@@ -46,6 +46,7 @@ import {
   User,
   Link2,
 } from "lucide-react";
+import { serverNow, shopNowLocal, shopToday } from "../services/clock";
 
 // Plates are compared without spaces or dashes, so "KT8" matches "KT-8352".
 const plateKey = (plate) => (plate || "").replace(/[\s-]/g, "").toUpperCase();
@@ -204,7 +205,7 @@ const toCartPayload = (cart) => ({
 const dayDiff = (iso) => {
   const opened = new Date(iso);
   const startOf = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-  return Math.round((startOf(new Date()) - startOf(opened)) / 86400000);
+  return Math.round((startOf(shopNowLocal()) - startOf(opened)) / 86400000);
 };
 const openedAgo = (iso) => {
   if (!iso) return "";
@@ -221,12 +222,13 @@ const openedFull = (iso) =>
       })
     : "";
 
-// Today as YYYY-MM-DD in local time — the format the Sale Date picker uses.
-const localToday = () => new Date().toLocaleDateString("en-CA");
+// Today as YYYY-MM-DD in Sri Lanka by the server's clock — the format the
+// Sale Date picker uses. A wrong device date must not back-date a sale.
+const localToday = () => shopToday();
 
 const makeEmptyCart = (id) => ({
   id,
-  createdAt: new Date().toISOString(),
+  createdAt: serverNow().toISOString(),
   customerName: "",
   vehicleNumber: "",
   customerId: null,
@@ -2493,7 +2495,7 @@ const POSPage = () => {
           ? {
               ...c,
               id: newId,
-              createdAt: new Date().toISOString(),
+              createdAt: serverNow().toISOString(),
               customerName: "",
               vehicleNumber: "",
               items: [],

@@ -83,7 +83,9 @@ export const linkCompatiblePart = async (id, otherId) =>
 export const unlinkCompatiblePart = async (id) =>
   (await API.post(`/parts/${id}/compatible/unlink/`)).data;
 // restockDate: optional "YYYY-MM-DD" to back-date the restock (today or earlier).
-export const restockPart = async (id, entries, sellPrice, restockDate) =>
+// minSellPrice: optional new minimum selling price; "" clears the discount
+// limit, undefined leaves it as it is.
+export const restockPart = async (id, entries, sellPrice, restockDate, minSellPrice) =>
   (
     await API.post(`/parts/${id}/restock/`, {
       entries,
@@ -91,6 +93,7 @@ export const restockPart = async (id, entries, sellPrice, restockDate) =>
         ? { sell_price: sellPrice }
         : {}),
       ...(restockDate ? { restock_date: restockDate } : {}),
+      ...(minSellPrice !== undefined ? { min_sell_price: minSellPrice } : {}),
     })
   ).data;
 export const fetchRestockHistory = async (id) =>

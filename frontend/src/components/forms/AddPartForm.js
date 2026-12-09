@@ -19,6 +19,15 @@ import {
 } from "lucide-react";
 import AvatarBadge from "../AvatarBadge";
 import { caseOnChange, titleCaseName } from "../titleCase";
+import {
+  toPercentString,
+  pricesToPercents,
+  minPriceToPercent,
+  sellFromMarkup,
+  costFromDiscount,
+  minFromMaxDiscount,
+  percentOnly,
+} from "./pricing";
 
 // Small uppercase section heading, matching the muted meta line on the cards.
 const SectionLabel = ({ children, action }) => (
@@ -28,20 +37,6 @@ const SectionLabel = ({ children, action }) => (
   </div>
 );
 
-// Markup and supplier discount implied by a cost/selling price pair, as the
-// strings the % boxes show ("" when there's nothing to work from). Discount off
-// the selling price is the same figure as the margin.
-const toPercentString = (n) => String(Number(n.toFixed(1)));
-const pricesToPercents = (costValue, sellValue) => {
-  const cost = parseFloat(costValue);
-  const sell = parseFloat(sellValue);
-  const valid = cost > 0 && sell > 0;
-  return {
-    markup: valid ? toPercentString(((sell - cost) / cost) * 100) : "",
-    discount: valid ? toPercentString(((sell - cost) / sell) * 100) : "",
-  };
-};
-const percentOnly = (value) => value.replace(/[^0-9.]/g, "").replace(/(\..*)\./g, "$1");
 const formatLKR = (n) =>
   `LKR ${n.toLocaleString("en-LK", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
@@ -154,13 +149,7 @@ const AddPartForm = ({ onSubmit, onCancel, editingPart }) => {
     if (percentSource.current !== "markup") setMarkupInput(markup);
     if (percentSource.current !== "discount") setDiscountInput(discount);
     if (percentSource.current !== "minDiscount") {
-      const sell = parseFloat(formData.sell_price);
-      const min = parseFloat(formData.min_sell_price);
-      setMinDiscountInput(
-        sell > 0 && formData.min_sell_price !== "" && !isNaN(min) && min <= sell
-          ? toPercentString(((sell - min) / sell) * 100)
-          : ""
-      );
+      setMinDiscountInput(minPriceToPercent(formData.sell_price, formData.min_sell_price));
     }
   }, [formData.buy_price, formData.sell_price, formData.min_sell_price]);
 
@@ -176,7 +165,7 @@ const AddPartForm = ({ onSubmit, onCancel, editingPart }) => {
     const cost = parseFloat(formData.buy_price);
     const markup = parseFloat(value);
     if (cost > 0 && !isNaN(markup)) {
-      setFormData((prev) => ({ ...prev, sell_price: (cost * (1 + markup / 100)).toFixed(2) }));
+      setFormData((prev) => ({ ...prev, sell_price: sellFromMarkup(cost, markup) }));
     }
   };
 
@@ -187,7 +176,7 @@ const AddPartForm = ({ onSubmit, onCancel, editingPart }) => {
     const sell = parseFloat(formData.sell_price);
     const discount = parseFloat(value);
     if (sell > 0 && !isNaN(discount)) {
-      setFormData((prev) => ({ ...prev, buy_price: (sell * (1 - discount / 100)).toFixed(2) }));
+      setFormData((prev) => ({ ...prev, buy_price: costFromDiscount(sell, discount) }));
     }
   };
 
@@ -200,7 +189,7 @@ const AddPartForm = ({ onSubmit, onCancel, editingPart }) => {
     if (sell > 0 && !isNaN(discount)) {
       setFormData((prev) => ({
         ...prev,
-        min_sell_price: (sell * (1 - Math.min(discount, 100) / 100)).toFixed(2),
+        min_sell_price: minFromMaxDiscount(sell, discount),
       }));
     } else if (value === "") {
       // Clearing the % clears the floor too — back to "no discount limit".

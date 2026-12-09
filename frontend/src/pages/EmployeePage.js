@@ -42,6 +42,7 @@ import {
   X,
 } from "lucide-react";
 import { useReactToPrint } from "react-to-print";
+import { shopNowLocal, shopToday } from "../services/clock";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 // Attendance statuses. "worked" mirrors inventory/payroll.py.
@@ -277,7 +278,7 @@ const leaveSummary = (att) => {
 
 // ─── Tab 1: Daily attendance ──────────────────────────────────────────────────
 const DailyAttendanceTab = ({ notify }) => {
-  const today = toLocalISO(new Date());
+  const today = shopToday();
   const [date, setDate] = useState(today);
   const [sheet, setSheet] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -688,7 +689,7 @@ const MonthCalendarTab = ({ period, setPeriod, notify }) => {
   const [loading, setLoading] = useState(true);
   const [cell, setCell] = useState(null); // { employee, date }
   const [holidayDate, setHolidayDate] = useState(null);
-  const today = toLocalISO(new Date());
+  const today = shopToday();
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -1104,7 +1105,7 @@ const PayrollTab = ({ period, setPeriod, onOpenCalendar, notify }) => {
     }
   };
 
-  const now = new Date();
+  const now = shopNowLocal();
   const monthInProgress = period.year > now.getFullYear() || (period.year === now.getFullYear() && period.month >= now.getMonth() + 1);
   const unmarkedTotal = records.reduce((s, r) => s + (r.unmarked_days || 0), 0);
   const total = (k) => records.reduce((s, r) => s + num(r[k]), 0);
@@ -1280,7 +1281,7 @@ const EMPTY_FORM = {
   phone_numbers: [{ type: "Personal", number: "" }],
   address: "",
   role: "",
-  date_joined: toLocalISO(new Date()),
+  date_joined: shopToday(),
   salary_type: "DAILY",
   salary_rate: "",
   working_days: ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"],
@@ -1562,7 +1563,7 @@ const TABS = [
 const initialFromURL = () => {
   const params = new URLSearchParams(window.location.search);
   const tab = TABS.some((t) => t.id === params.get("tab")) ? params.get("tab") : "attendance";
-  const now = new Date();
+  const now = shopNowLocal();
   let period = { month: now.getMonth() + 1, year: now.getFullYear() };
   const m = /^(\d{4})-(\d{2})$/.exec(params.get("month") || "");
   if (m && +m[2] >= 1 && +m[2] <= 12) period = { month: +m[2], year: +m[1] };

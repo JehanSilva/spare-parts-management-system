@@ -2,6 +2,9 @@ from django.urls import path
 from . import views
 
 urlpatterns = [
+    # Server clock (the frontend syncs to it)
+    path('server-time/', views.server_time, name='server_time'),
+
     # Customers
     path('customers/', views.get_customers, name='get_customers'),
     path('customers/add/', views.add_customer, name='add_customer'),

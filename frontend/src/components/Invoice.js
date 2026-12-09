@@ -3,6 +3,7 @@ import logo from "../assets/logo.png";
 import { getVehicleInfo } from "./billingVehicle";
 import { invoiceBankRows } from "./bankDetails";
 import { useSettings } from "../context/SettingsContext";
+import { shopNowLocal } from "../services/clock";
 
 // Right-aligned "Label : value" row used in the invoice meta column.
 const MetaRow = ({ label, value }) => (
@@ -91,7 +92,7 @@ const Invoice = forwardRef(({ sale, cartItems }, ref) => {
       </tr>
     ));
 
-  const issuedAt = sale ? new Date(sale.created_at) : new Date();
+  const issuedAt = sale ? new Date(sale.created_at) : shopNowLocal();
   const issuedDate = issuedAt.toLocaleDateString("en-GB");
   const invoiceId = sale ? sale.id.substring(0, 8).toUpperCase() : "DRAFT";
   const customer = sale ? sale.customer_name : "Walk-in";

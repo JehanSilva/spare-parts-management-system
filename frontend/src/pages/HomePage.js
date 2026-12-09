@@ -24,6 +24,7 @@ import {
   Minimize2,
   Maximize2,
 } from "lucide-react";
+import { shopNowLocal } from "../services/clock";
 
 // --- Upcoming cheques (today + the next 7 days) ---
 const isoDay = (d) =>
@@ -78,7 +79,7 @@ const UpcomingCheques = () => {
 
   if (cheques === null) return null;
 
-  const now = new Date();
+  const now = shopNowLocal();
   const today = isoDay(now);
   const days = Array.from({ length: 7 }, (_, i) => isoDay(new Date(now.getFullYear(), now.getMonth(), now.getDate() + i + 1)));
   const live = cheques.filter((c) => c.status !== "CANCELLED");

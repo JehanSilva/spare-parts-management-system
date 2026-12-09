@@ -36,6 +36,7 @@ import {
   ResponsiveContainer,
   Legend,
 } from "recharts";
+import { shopToday } from "../services/clock";
 
 // YYYY-MM-DD in the browser's local time. toISOString() is UTC, which in
 // Sri Lanka (UTC+5:30) still says "yesterday" until 5:30 AM.
@@ -991,7 +992,7 @@ const isISODate = (v) => /^\d{4}-\d{2}-\d{2}$/.test(v || "");
 const isISOMonth = (v) => /^\d{4}-(0[1-9]|1[0-2])$/.test(v || "");
 
 const DailyReportPage = () => {
-  const today = toLocalISO(new Date());
+  const today = shopToday();
   const thisMonth = today.slice(0, 7);
 
   // View, date and month live in the URL (?view=monthly&month=2026-11), so a

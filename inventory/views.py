@@ -6,6 +6,7 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from django.utils import timezone
+from django.conf import settings
 from django.utils.dateparse import parse_date, parse_datetime
 from datetime import date, datetime, timedelta
 from django.db.models.functions import TruncDate, Coalesce, Replace, Upper
@@ -380,6 +381,24 @@ def add_vehicle(request):
         return Response(serializer.data, status=status.HTTP_201_CREATED)
     return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
+# --- SERVER CLOCK ---
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def server_time(request):
+    """
+    The server's clock, for the frontend to sync to so a device with a wrong
+    date or time zone can't stamp records with it. `now` is the exact instant
+    (UTC, ms precision); `today` is the shop's date (TIME_ZONE, Asia/Colombo).
+    Public: the login page and the clock sync run before there's a token.
+    """
+    now = timezone.now()
+    return Response({
+        "now": now.isoformat(timespec='milliseconds'),
+        "timezone": settings.TIME_ZONE,
+        "today": timezone.localdate(now).isoformat(),
+    })
+
+
 # --- SUPPLIER VIEWS ---
 @api_view(['GET'])
 def get_suppliers(request):
@@ -715,34 +734,45 @@ def add_part(request):
 
         existing_part.save()
 
+        record = None
         if new_qty > 0:
-            RestockRecord.objects.create(
+            record = RestockRecord.objects.create(
                 part=existing_part,
                 supplier=existing_part.supplier,
                 quantity=new_qty,
                 buy_price=buy_price_for_record,
+                invoice_number=str(data.get('invoice_number') or '').strip()[:100],
                 notes="Added via Add Part form (duplicate part number)",
             )
 
         return Response({
             "message": f"Part exists. Stock increased by {new_qty}. Total: {existing_part.stock_qty}",
             "id": existing_part.id,
-            "stock_qty": existing_part.stock_qty
+            "stock_qty": existing_part.stock_qty,
+            # Lets the form ask for this batch's invoice number afterwards.
+            "restock_record_id": record.pk if record else None,
         }, status=status.HTTP_200_OK)
 
     # --- CREATE NEW MODE ---
     serializer = PartSerializer(data=data)
     if serializer.is_valid():
         part = serializer.save()
+        record = None
         if part.stock_qty > 0:
-            RestockRecord.objects.create(
+            record = RestockRecord.objects.create(
                 part=part,
                 supplier=part.supplier,
                 quantity=part.stock_qty,
                 buy_price=part.buy_price,
+                invoice_number=str(data.get('invoice_number') or '').strip()[:100],
                 notes="Initial stock on item creation",
             )
-        return Response(serializer.data, status=status.HTTP_201_CREATED)
+        # restock_record_id lets the form ask for the invoice number afterwards
+        # (set through edit_restock_record) when it wasn't sent with the part.
+        return Response(
+            {**serializer.data, "restock_record_id": record.pk if record else None},
+            status=status.HTTP_201_CREATED,
+        )
 
     return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
@@ -917,6 +947,7 @@ def restock_part(request, pk):
             { "supplier_id": 2, "quantity": 5,  "buy_price": 1450.00, "notes": "" }
         ],
         "sell_price": 1800.00,  # optional; defaults to the part's current sell_price
+        "min_sell_price": 1600.00,  # optional; "" clears the discount limit, absent leaves it
         "restock_date": "2026-11-10"  # optional; the day the stock arrived (not in the future)
     }
     """
@@ -934,6 +965,26 @@ def restock_part(request, pk):
             return Response({"error": "Invalid sell_price."}, status=status.HTTP_400_BAD_REQUEST)
         if sell_price < 0:
             return Response({"error": "sell_price must be ≥ 0."}, status=status.HTTP_400_BAD_REQUEST)
+
+    # Minimum selling price (the POS discount floor), same rules as the part
+    # form: blank clears it, and it can't sit above the selling price.
+    has_min = 'min_sell_price' in request.data
+    min_sell_price = None
+    if has_min:
+        raw_min = request.data.get('min_sell_price')
+        if raw_min not in (None, ''):
+            try:
+                min_sell_price = Decimal(str(raw_min))
+            except (InvalidOperation, ValueError):
+                return Response({"error": "Invalid minimum selling price."}, status=status.HTTP_400_BAD_REQUEST)
+            if min_sell_price < 0:
+                return Response({"error": "Minimum selling price must be ≥ 0."}, status=status.HTTP_400_BAD_REQUEST)
+            effective_sell = sell_price if sell_price is not None else part.sell_price
+            if min_sell_price > effective_sell:
+                return Response(
+                    {"error": "Minimum selling price can't be above the selling price."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
 
     # Back-dating: the day the stock arrived, at the current time of day so
     # same-day records keep their order. Today (or nothing) means now.
@@ -979,7 +1030,11 @@ def restock_part(request, pk):
             'notes': entry.get('notes', ''),
         })
 
-    records, total_added_qty, new_avg_price = _apply_restock(part, entries, sell_price=sell_price, restocked_at=restocked_at)
+    with transaction.atomic():
+        records, total_added_qty, new_avg_price = _apply_restock(part, entries, sell_price=sell_price, restocked_at=restocked_at)
+        if has_min:
+            part.min_sell_price = min_sell_price
+            part.save(update_fields=['min_sell_price'])
 
     return Response({
         "part": PartSerializer(part).data,

@@ -43,6 +43,7 @@ import {
   ChevronUp,
   ChevronDown,
 } from "lucide-react";
+import { shopToday } from "../services/clock";
 
 const formatAmount = (amount) =>
   new Intl.NumberFormat("en-LK", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(
@@ -372,7 +373,7 @@ const EstimatePage = () => {
   const { id } = useParams();
   const navigate = useNavigate();
 
-  const today = new Date().toISOString().split("T")[0];
+  const today = shopToday();
   const blankEstimate = useCallback(
     () => ({
       date: today,

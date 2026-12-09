@@ -1,6 +1,7 @@
 import React, { forwardRef } from "react";
 import logo from "../assets/logo.png";
 import { getVehicleInfo } from "./billingVehicle";
+import { shopNowLocal } from "../services/clock";
 
 const Receipt = forwardRef(({ sale, cartItems }, ref) => {
   // Helper for currency
@@ -89,7 +90,7 @@ const Receipt = forwardRef(({ sale, cartItems }, ref) => {
   // Meta Info
   const date = sale
     ? new Date(sale.created_at).toLocaleString()
-    : new Date().toLocaleString();
+    : shopNowLocal().toLocaleString();
   const invoiceId = sale ? sale.id.substring(0, 8).toUpperCase() : "NEW";
   const customer = sale ? sale.customer_name : "Walk-in";
   // Shared with the A4 invoice so the two documents can't disagree.

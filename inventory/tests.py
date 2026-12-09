@@ -4563,3 +4563,91 @@ class PartSupplierComparisonAPITest(TestCase):
         self.assertEqual([p["part_number"] for p in self._get("AF-D")["parts"]], ["AF-D"])
         self.assertEqual(self._get("a")["suppliers"], [])
         self.assertEqual(self._get("no such part")["parts"], [])
+
+
+class NewPartInvoiceNumberTest(TestCase):
+    """A new part's initial stock can carry an invoice number, added right after creating it."""
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=User.objects.create_user(username="invuser", password="password"))
+
+    def _create(self, **extra):
+        response = self.client.post(reverse('add_part'), {
+            'name': 'Spark Plug', 'part_number': 'SP-1', 'buy_price': 400,
+            'sell_price': 700, 'stock_qty': 6, **extra,
+        }, format='json')
+        self.assertIn(response.status_code, (status.HTTP_200_OK, status.HTTP_201_CREATED), response.data)
+        return response.data
+
+    def test_create_returns_initial_record_and_invoice_can_be_added_after(self):
+        data = self._create()
+        record = RestockRecord.objects.get(pk=data['restock_record_id'])
+        self.assertEqual(record.invoice_number, '')
+
+        response = self.client.put(
+            reverse('edit_restock_record', args=[data['id'], record.pk]),
+            {'invoice_number': ' INV-77 '}, format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        record.refresh_from_db()
+        part = Part.objects.get(pk=data['id'])
+        self.assertEqual(record.invoice_number, 'INV-77')
+        self.assertEqual((record.quantity, part.stock_qty, part.buy_price), (6, 6, Decimal('400.00')))
+
+    def test_invoice_number_sent_with_the_part_is_stored(self):
+        data = self._create(invoice_number='INV-9')
+        self.assertEqual(RestockRecord.objects.get(pk=data['restock_record_id']).invoice_number, 'INV-9')
+
+    def test_no_stock_means_no_record(self):
+        self.assertIsNone(self._create(stock_qty=0)['restock_record_id'])
+
+
+class ServerTimeAPITest(TestCase):
+    """The clock the frontend syncs to, so a wrong device clock can't date records."""
+
+    def test_returns_now_and_colombo_today_without_login(self):
+        response = APIClient().get(reverse('server_time'))
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        from django.utils.dateparse import parse_datetime
+        server_now = parse_datetime(response.data['now'])
+        self.assertLess(abs((timezone.now() - server_now).total_seconds()), 5)
+        self.assertEqual(response.data['timezone'], 'Asia/Colombo')
+        self.assertEqual(response.data['today'], timezone.localdate().isoformat())
+
+
+class RestockMinSellPriceTest(TestCase):
+    """Quick Restock can set or clear the part's minimum selling price (max discount)."""
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=User.objects.create_user(username="rsmin", password="password"))
+        self.part = Part.objects.create(name="Wiper", part_number="WP-1", buy_price=900,
+                                        sell_price=1950, min_sell_price=1700, stock_qty=2)
+        self.url = reverse('restock_part', args=[self.part.id])
+
+    def _restock(self, **extra):
+        return self.client.post(self.url, {
+            "entries": [{"quantity": 3, "buy_price": 1000}], **extra,
+        }, format='json')
+
+    def test_sets_min_price_with_new_sell_price(self):
+        response = self._restock(sell_price=2200, min_sell_price=1980)
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        self.part.refresh_from_db()
+        self.assertEqual((self.part.sell_price, self.part.min_sell_price, self.part.stock_qty),
+                         (Decimal('2200.00'), Decimal('1980.00'), 5))
+
+    def test_blank_clears_and_absent_keeps(self):
+        self.assertEqual(self._restock().status_code, status.HTTP_200_OK)
+        self.part.refresh_from_db()
+        self.assertEqual(self.part.min_sell_price, Decimal('1700.00'))
+        self.assertEqual(self._restock(min_sell_price='').status_code, status.HTTP_200_OK)
+        self.part.refresh_from_db()
+        self.assertIsNone(self.part.min_sell_price)
+
+    def test_min_above_sell_price_is_refused_and_nothing_changes(self):
+        response = self._restock(sell_price=1500, min_sell_price=1600)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.part.refresh_from_db()
+        self.assertEqual((self.part.stock_qty, self.part.sell_price), (2, Decimal('1950.00')))

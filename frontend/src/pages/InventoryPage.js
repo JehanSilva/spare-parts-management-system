@@ -19,6 +19,7 @@ import {
   deletePart,
   createPart,
   updatePart,
+  editRestockRecord,
   fetchSuppliers,
   bulkUploadParts,
   resolveBulkUploadConflicts,
@@ -38,11 +39,13 @@ import AlertComponent from "../components/AlertComponent";
 import ConfirmModal from "../components/ConfirmModal";
 import PartDetailsModal from "../components/PartDetailsModal";
 import TruncatedChip from "../components/TruncatedChip";
+import NoImagePreview from "../components/NoImagePreview";
 import bulkUploadTemplate from "../assets/template/bulk upload template.xlsx";
+import { shopNowLocal } from "../services/clock";
 
 // --- SIMPLE REORDER LIST PDF (for out-of-stock — send to suppliers) ---
 const generateReorderListPDF = (parts, supplierName) => {
-  const dateStr = new Date().toLocaleDateString("en-US", { weekday: "long", year: "numeric", month: "long", day: "numeric" });
+  const dateStr = shopNowLocal().toLocaleDateString("en-US", { weekday: "long", year: "numeric", month: "long", day: "numeric" });
 
   const htmlContent = `
     <!DOCTYPE html>
@@ -120,7 +123,7 @@ const generateReorderListPDF = (parts, supplierName) => {
       </table>
 
       <div class="footer">
-        Generated on ${new Date().toLocaleString()} &bull; NSS Auto Spares
+        Generated on ${shopNowLocal().toLocaleString()} &bull; NSS Auto Spares
       </div>
     </body>
     </html>
@@ -135,7 +138,7 @@ const generateReorderListPDF = (parts, supplierName) => {
 // --- DETAILED STOCK REPORT PDF (for low stock — internal use) ---
 // eslint-disable-next-line no-unused-vars
 const generateStockReportPDF = (parts, supplierName) => {
-  const dateStr = new Date().toLocaleDateString("en-US", { weekday: "long", year: "numeric", month: "long", day: "numeric" });
+  const dateStr = shopNowLocal().toLocaleDateString("en-US", { weekday: "long", year: "numeric", month: "long", day: "numeric" });
   const formatLKR = (amount) => `LKR ${parseFloat(amount || 0).toLocaleString("en-LK", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
   const totalBuyValue = parts.reduce((sum, p) => sum + (parseFloat(p.buy_price) * p.stock_qty), 0);
@@ -251,7 +254,7 @@ const generateStockReportPDF = (parts, supplierName) => {
       </table>
 
       <div class="footer">
-        Generated on ${new Date().toLocaleString()} &bull; NSS Auto Spares Management System
+        Generated on ${shopNowLocal().toLocaleString()} &bull; NSS Auto Spares Management System
       </div>
     </body>
     </html>
@@ -927,6 +930,83 @@ const hasInvalidPrice = (p) =>
   parseFloat(p.sell_price) <= 0;
 const hasNoImage = (p) => !p.image;
 
+// Asked right after a part is added with stock: the invoice number for that
+// first batch. Optional — Skip leaves it blank (it can still be set later
+// from the part's restock history).
+const NewPartInvoiceModal = ({ prompt, onSkip, onSaved }) => {
+  const [invoiceNumber, setInvoiceNumber] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  const save = async () => {
+    const value = invoiceNumber.trim();
+    if (!value) return onSkip();
+    setSaving(true);
+    setError("");
+    try {
+      await editRestockRecord(prompt.partId, prompt.recordId, { invoice_number: value });
+      onSaved(value);
+    } catch (err) {
+      setError(apiErrorMessage(err));
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
+      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden">
+        <div className="bg-red-700 px-5 py-4 text-white flex items-center justify-between">
+          <h3 className="font-bold text-lg">Invoice Number?</h3>
+          <button onClick={onSkip} className="hover:bg-red-600 p-1 rounded-full transition-colors" title="Skip">
+            <XCircle size={20} />
+          </button>
+        </div>
+        <div className="p-5 space-y-3">
+          <p className="text-sm text-gray-600">
+            <span className="font-semibold text-gray-800">{prompt.partName}</span> was added with{" "}
+            <span className="font-semibold text-gray-800">{prompt.quantity}</span> in stock. If this stock came
+            with a supplier invoice, enter its number — otherwise skip.
+          </p>
+          <div>
+            <label className="block text-xs font-semibold text-gray-600 mb-1">
+              Invoice Number <span className="text-gray-400 font-normal">(optional)</span>
+            </label>
+            <input
+              autoFocus
+              value={invoiceNumber}
+              onChange={(e) => setInvoiceNumber(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") { e.preventDefault(); save(); }
+                if (e.key === "Escape") onSkip();
+              }}
+              placeholder="e.g. 23423"
+              maxLength={100}
+              className="w-full p-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-red-500 focus:outline-none"
+            />
+            {error && <p className="text-xs text-red-600 mt-1">{error}</p>}
+          </div>
+        </div>
+        <div className="px-5 py-4 border-t border-gray-100 flex justify-end gap-3">
+          <button
+            onClick={onSkip}
+            disabled={saving}
+            className="px-4 py-2 text-sm font-bold text-gray-600 bg-white border border-gray-300 rounded-lg hover:bg-gray-50 disabled:opacity-50"
+          >
+            Skip
+          </button>
+          <button
+            onClick={save}
+            disabled={saving || !invoiceNumber.trim()}
+            className="px-5 py-2 text-sm font-bold text-white bg-green-600 rounded-lg hover:bg-green-700 disabled:opacity-50"
+          >
+            {saving ? "Saving..." : "Save Invoice No."}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 const InventoryPage = () => {
   // ── Cache ────────────────────────────────────────────────────────────────
   const { allParts, partsLoading: loading, invalidateParts, withCompatibleParts } = useParts();
@@ -970,6 +1050,8 @@ const InventoryPage = () => {
 
   // ── Alert & Modal States ─────────────────────────────────────────────────
   const [alertInfo, setAlertInfo] = useState({ type: "", message: "" });
+  // { partId, recordId, partName, quantity } after adding a part with stock.
+  const [invoicePrompt, setInvoicePrompt] = useState(null);
   const [deleteId, setDeleteId] = useState(null);
   const [selectedPart, setSelectedPart] = useState(null);
   const pressTimer = useRef(null);
@@ -1233,6 +1315,18 @@ const InventoryPage = () => {
         } else {
           setAlertInfo({ type: "success", message: "New Part Added Successfully!" });
         }
+        const field = (key) => (formData instanceof FormData ? formData.get(key) : formData[key]);
+        // Only ask when stock was actually added — a part created with 0 in
+        // stock has no batch to put an invoice number on.
+        const addedQty = parseInt(field("stock_qty"), 10) || 0;
+        if (addedQty > 0 && response.restock_record_id && response.id) {
+          setInvoicePrompt({
+            partId: response.id,
+            recordId: response.restock_record_id,
+            partName: response.name || field("name") || "The part",
+            quantity: addedQty,
+          });
+        }
       }
       invalidateParts();
       handleFormClose();
@@ -1256,6 +1350,22 @@ const InventoryPage = () => {
 
   return (
     <div className="p-4 md:p-8 min-h-screen bg-gray-50 relative">
+      {/* --- NEW PART: INVOICE NUMBER PROMPT --- */}
+      {invoicePrompt && (
+        <NewPartInvoiceModal
+          prompt={invoicePrompt}
+          onSkip={() => setInvoicePrompt(null)}
+          onSaved={(number) => {
+            setAlertInfo({
+              type: "success",
+              message: `Invoice ${number} saved for ${invoicePrompt.partName}.`,
+            });
+            setInvoicePrompt(null);
+            invalidateParts();
+          }}
+        />
+      )}
+
       {/* --- DETAILS MODAL --- */}
       <PartDetailsModal
         part={selectedPart}
@@ -1672,9 +1782,7 @@ const InventoryPage = () => {
                     />
                    </>
                   ) : (
-                    <div className="w-full h-full flex items-center justify-center text-gray-400 bg-gray-50">
-                      <Package size={32} opacity={0.2} className="md:w-12 md:h-12" />
-                    </div>
+                    <NoImagePreview />
                   )}
                   {/* Stock Badge */}
                   <div className="absolute bottom-1 left-1 md:bottom-2 md:left-2 z-10">

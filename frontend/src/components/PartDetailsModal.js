@@ -34,6 +34,8 @@ import { useParts } from "../context/PartsContext";
 import SupplierSelect from "./forms/SupplierSelect";
 import CopyButton from "./CopyButton";
 import TruncatedChip from "./TruncatedChip";
+import NoImagePreview from "./NoImagePreview";
+import { shopNowLocal } from "../services/clock";
 
 const formatLKR = (val) =>
   `LKR ${parseFloat(val || 0).toLocaleString("en-LK", {
@@ -43,7 +45,7 @@ const formatLKR = (val) =>
 
 // A timestamp's local day as "YYYY-MM-DD", for a date input.
 const localDay = (value) => {
-  const d = value ? new Date(value) : new Date();
+  const d = value ? new Date(value) : shopNowLocal();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 };
 
@@ -811,8 +813,8 @@ const PartDetailsView = ({ part, onClose, onPartUpdated, onRestock, onOpenPart }
                 title="Click or long press to view full image"
               />
             ) : (
-              <div className="w-full h-48 sm:w-40 sm:h-40 flex items-center justify-center bg-gray-50 rounded-xl border border-gray-200 text-gray-400 shrink-0">
-                <Package size={48} opacity={0.3} />
+              <div className="w-full h-48 sm:w-40 sm:h-40 rounded-xl border border-gray-200 overflow-hidden shrink-0">
+                <NoImagePreview logoClassName="w-28 sm:w-24" />
               </div>
             )}
             <div className="flex-1 w-full overflow-hidden">

@@ -390,6 +390,130 @@ def get_suppliers(request):
     serializer = SupplierSerializer(suppliers, many=True)
     return Response(serializer.data)
 
+@api_view(['GET'])
+def part_supplier_comparison(request):
+    """
+    Who supplies a part, and how they compare. ?q= matches part name or part
+    number (all brands), and every supplier that has restocked any matching
+    part, or is set as one's current supplier, gets a row: net units supplied
+    (after returns), deliveries, lowest / latest / average unit price and total
+    spent, plus a per-part breakdown since brands are mixed. Fully returned
+    batches count as returns but are left out of the prices (usually wrong
+    items). Highlights name the most-supplied and cheapest rows.
+    """
+    q = str(request.query_params.get('q', '')).strip()
+    empty = {"query": q, "parts": [], "suppliers": [],
+             "highlights": {"most_supplied": None, "cheapest_ever": None, "cheapest_latest": None}}
+    if len(q) < 2:
+        return Response(empty)
+
+    parts = list(
+        Part.objects.filter(Q(name__icontains=q) | Q(part_number__icontains=q))
+        .select_related('supplier').order_by('name', 'brand')
+    )
+    if not parts:
+        return Response(empty)
+    records = (
+        RestockRecord.objects.filter(part__in=parts)
+        .select_related('supplier', 'part').order_by('restocked_at', 'id')
+    )
+
+    def price_point(record):
+        return {
+            "price": str(record.buy_price),
+            "date": timezone.localtime(record.restocked_at).date().isoformat(),
+            "part_id": str(record.part_id),
+            "part_name": record.part.name,
+            "brand": record.part.brand,
+            "part_number": record.part.part_number,
+        }
+
+    def new_stats():
+        return {"units_supplied": 0, "units_returned": 0, "deliveries": 0,
+                "total_spent": Decimal('0'), "lowest": None, "latest": None}
+
+    def add(stats, record):
+        net = record.quantity - record.returned_quantity
+        stats["units_supplied"] += net
+        stats["units_returned"] += record.returned_quantity
+        stats["deliveries"] += 1
+        stats["total_spent"] += net * record.buy_price
+        if record.status == RestockRecord.STATUS_FULLY_RETURNED:
+            return
+        if stats["lowest"] is None or record.buy_price < stats["lowest"].buy_price:
+            stats["lowest"] = record
+        stats["latest"] = record  # records come oldest first
+
+    def finish(stats):
+        units = stats["units_supplied"]
+        return {
+            "units_supplied": units,
+            "units_returned": stats["units_returned"],
+            "deliveries": stats["deliveries"],
+            "total_spent": str(stats["total_spent"].quantize(Decimal('0.01'))),
+            "avg_price": str((stats["total_spent"] / units).quantize(Decimal('0.01'))) if units else None,
+            "lowest_price": price_point(stats["lowest"]) if stats["lowest"] else None,
+            "latest_price": price_point(stats["latest"]) if stats["latest"] else None,
+        }
+
+    rows = {}  # supplier id (None = unknown) -> row
+
+    def row_for(supplier):
+        key = supplier.pk if supplier else None
+        if key not in rows:
+            rows[key] = {"supplier": supplier, "stats": new_stats(), "parts": {}, "current_for": []}
+        return rows[key]
+
+    for record in records:
+        row = row_for(record.supplier)
+        add(row["stats"], record)
+        part_stats = row["parts"].setdefault(record.part_id, (record.part, new_stats()))[1]
+        add(part_stats, record)
+    for part in parts:
+        if part.supplier_id:
+            row_for(part.supplier)["current_for"].append(str(part.pk))
+
+    suppliers = []
+    for key, row in rows.items():
+        entry = {
+            "id": key,
+            "name": row["supplier"].name if row["supplier"] else "Unknown supplier",
+            "current_for": row["current_for"],
+            **finish(row["stats"]),
+            "parts": sorted(
+                (
+                    {"part_id": str(part.pk), "name": part.name, "brand": part.brand,
+                     "part_number": part.part_number, **finish(stats)}
+                    for part, stats in row["parts"].values()
+                ),
+                key=lambda p: -p["units_supplied"],
+            ),
+        }
+        suppliers.append(entry)
+    suppliers.sort(key=lambda r: (-r["units_supplied"], r["name"].lower()))
+
+    def best(key_fn):
+        # The unknown-supplier bucket can't win: there's no one to call.
+        candidates = [r for r in suppliers if r["id"] is not None and key_fn(r) is not None]
+        return min(candidates, key=key_fn)["id"] if candidates else None
+
+    known = [r for r in suppliers if r["id"] is not None and r["units_supplied"] > 0]
+    most = known[0] if known else None
+    return Response({
+        "query": q,
+        "parts": [
+            {"id": str(p.pk), "name": p.name, "brand": p.brand,
+             "part_number": p.part_number, "stock_qty": p.stock_qty}
+            for p in parts
+        ],
+        "suppliers": suppliers,
+        "highlights": {
+            "most_supplied": most["id"] if most else None,
+            "cheapest_ever": best(lambda r: Decimal(r["lowest_price"]["price"]) if r["lowest_price"] else None),
+            "cheapest_latest": best(lambda r: Decimal(r["latest_price"]["price"]) if r["latest_price"] else None),
+        },
+    })
+
 @api_view(['POST'])
 def add_supplier(request):
     """

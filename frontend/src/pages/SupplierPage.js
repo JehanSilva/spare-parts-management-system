@@ -6,6 +6,7 @@ import {
   createSupplier,
   updateSupplier,
   fetchSupplierBalances,
+  fetchPartSupplierComparison,
 } from "../services/api";
 import AddSupplierForm from "../components/forms/AddSupplierForm";
 import AlertComponent from "../components/AlertComponent";
@@ -25,6 +26,11 @@ import {
   XCircle,
   Landmark,
   Receipt,
+  Package,
+  Trophy,
+  TrendingDown,
+  Clock,
+  ChevronDown,
 } from "lucide-react";
 
 // Payment details, shown only once something is on file — suppliers paid in cash
@@ -265,6 +271,324 @@ const SupplierCard = ({ supplier, balance, onEdit, onDelete }) => {
   );
 };
 
+// --- "By part" search: which suppliers supply parts matching a name, compared ---
+const formatDay = (iso) =>
+  iso
+    ? new Date(`${iso}T00:00:00`).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })
+    : "";
+
+const partLabel = (p) => [p.part_name || p.name, p.brand].filter(Boolean).join(" · ");
+
+// A price with the part/brand it was for — names are mixed across brands.
+const PricePoint = ({ point, strong }) =>
+  point ? (
+    <div>
+      <p className={`${strong ? "font-black text-gray-900" : "font-semibold text-gray-800"} whitespace-nowrap`}>
+        {formatOwed(point.price)}
+      </p>
+      <p className="text-[11px] text-gray-500 truncate max-w-[180px]" title={partLabel(point)}>
+        {partLabel(point)} · {formatDay(point.date)}
+      </p>
+    </div>
+  ) : (
+    <span className="text-gray-400">—</span>
+  );
+
+const HighlightCard = ({ icon: Icon, tone, label, row, children }) => (
+  <div className={`rounded-2xl border p-4 ${tone}`}>
+    <p className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-widest opacity-80">
+      <Icon size={14} /> {label}
+    </p>
+    {row ? (
+      <>
+        <p className="mt-1.5 text-lg font-black text-gray-900 truncate" title={row.name}>{row.name}</p>
+        <div className="text-sm text-gray-700">{children}</div>
+      </>
+    ) : (
+      <p className="mt-1.5 text-sm text-gray-500 italic">No data yet</p>
+    )}
+  </div>
+);
+
+const RowBadges = ({ row, highlights }) => (
+  <div className="flex flex-wrap gap-1 mt-1">
+    {highlights.most_supplied === row.id && (
+      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-100 text-blue-700">Most supplied</span>
+    )}
+    {highlights.cheapest_ever === row.id && (
+      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-green-100 text-green-700">Cheapest ever</span>
+    )}
+    {highlights.cheapest_latest === row.id && (
+      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700">Cheapest last price</span>
+    )}
+    {row.current_for.length > 0 && (
+      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-violet-100 text-violet-700">
+        Current supplier{row.current_for.length > 1 ? ` (${row.current_for.length} parts)` : ""}
+      </span>
+    )}
+  </div>
+);
+
+// Per-part numbers for one supplier.
+const PartBreakdown = ({ parts }) =>
+  parts.length === 0 ? (
+    <p className="text-sm text-gray-500 italic">Set as the current supplier, but no restocks recorded yet.</p>
+  ) : (
+    <div className="space-y-2">
+      {parts.map((p) => (
+        <div key={p.part_id} className="grid grid-cols-2 md:grid-cols-5 gap-2 items-start bg-white rounded-lg border border-gray-200 p-3 text-sm">
+          <div className="col-span-2 md:col-span-1 min-w-0">
+            <p className="font-semibold text-gray-800 truncate" title={p.name}>{p.name}</p>
+            <p className="text-[11px] text-gray-500 truncate">{[p.brand, p.part_number].filter(Boolean).join(" · ")}</p>
+          </div>
+          <div>
+            <p className="text-[10px] uppercase font-bold text-gray-400">Units</p>
+            <p className="font-semibold">{p.units_supplied}{p.units_returned > 0 && <span className="text-xs text-red-500"> (−{p.units_returned} ret.)</span>}</p>
+          </div>
+          <div>
+            <p className="text-[10px] uppercase font-bold text-gray-400">Lowest</p>
+            <p className="font-semibold">{p.lowest_price ? formatOwed(p.lowest_price.price) : "—"}</p>
+          </div>
+          <div>
+            <p className="text-[10px] uppercase font-bold text-gray-400">Last</p>
+            <p className="font-semibold">{p.latest_price ? formatOwed(p.latest_price.price) : "—"}</p>
+            {p.latest_price && <p className="text-[11px] text-gray-500">{formatDay(p.latest_price.date)}</p>}
+          </div>
+          <div>
+            <p className="text-[10px] uppercase font-bold text-gray-400">Avg</p>
+            <p className="font-semibold">{p.avg_price ? formatOwed(p.avg_price) : "—"}</p>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+
+const PartSupplierComparison = ({ query, onOpenSupplier }) => {
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [expanded, setExpanded] = useState(null);
+  const q = query.trim();
+
+  useEffect(() => {
+    if (q.length < 2) {
+      setData(null);
+      setLoading(false);
+      return undefined;
+    }
+    let stale = false;
+    setLoading(true);
+    const timer = setTimeout(async () => {
+      try {
+        const result = await fetchPartSupplierComparison(q);
+        if (!stale) { setData(result); setError(""); setExpanded(null); }
+      } catch (err) {
+        if (!stale) setError("Couldn't load the supplier comparison.");
+      }
+      if (!stale) setLoading(false);
+    }, 300);
+    return () => { stale = true; clearTimeout(timer); };
+  }, [q]);
+
+  if (q.length < 2) {
+    return (
+      <div className="text-center py-12 bg-white rounded-2xl border border-gray-100 shadow-sm">
+        <Package size={44} className="mx-auto text-gray-300 mb-2" />
+        <p className="text-gray-500">Type a part name or number to see who supplies it and compare prices.</p>
+      </div>
+    );
+  }
+  if (error) return <p className="text-red-600 bg-red-50 border border-red-200 rounded-lg p-4">{error}</p>;
+  if (!data) {
+    return (
+      <div className="flex flex-col items-center justify-center py-16 text-gray-500">
+        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-red-700 mb-2"></div>
+        <p>Comparing suppliers...</p>
+      </div>
+    );
+  }
+
+  const { parts, suppliers, highlights } = data;
+  const byId = Object.fromEntries(suppliers.filter((r) => r.id !== null).map((r) => [r.id, r]));
+  const most = byId[highlights.most_supplied];
+  const cheapest = byId[highlights.cheapest_ever];
+  const cheapestNow = byId[highlights.cheapest_latest];
+  const maxUnits = Math.max(1, ...suppliers.map((r) => r.units_supplied));
+  const rowKey = (r) => (r.id === null ? "unknown" : r.id);
+  const toggle = (r) => setExpanded((cur) => (cur === rowKey(r) ? null : rowKey(r)));
+
+  const supplierName = (row) =>
+    row.id === null ? (
+      <span className="font-bold text-gray-500 italic">{row.name}</span>
+    ) : (
+      <button
+        type="button"
+        onClick={(e) => { e.stopPropagation(); onOpenSupplier(row.name); }}
+        className="font-bold text-gray-900 hover:text-red-700 hover:underline text-left"
+        title="Show in the supplier directory"
+      >
+        {row.name}
+      </button>
+    );
+
+  return (
+    <div className={`space-y-5 transition-opacity ${loading ? "opacity-60" : ""}`}>
+      {/* Matched parts */}
+      <div>
+        <p className="text-sm text-gray-600 mb-2">
+          {parts.length === 0
+            ? <>No parts match "<b>{q}</b>".</>
+            : <><b>{parts.length}</b> part{parts.length === 1 ? "" : "s"} match "<b>{q}</b>"</>}
+        </p>
+        <div className="flex flex-wrap gap-1.5">
+          {parts.slice(0, 12).map((p) => (
+            <span key={p.id} className="text-xs bg-white border border-gray-200 text-gray-700 px-2 py-1 rounded-md">
+              {p.name}
+              {p.brand && <span className="text-gray-500"> · {p.brand}</span>}
+              <span className="text-gray-400"> · {p.part_number}</span>
+            </span>
+          ))}
+          {parts.length > 12 && <span className="text-xs text-gray-500 px-2 py-1">+{parts.length - 12} more</span>}
+        </div>
+      </div>
+
+      {parts.length > 0 && suppliers.length === 0 && (
+        <div className="text-center py-10 bg-white rounded-2xl border border-gray-100 shadow-sm">
+          <Truck size={44} className="mx-auto text-gray-300 mb-2" />
+          <p className="text-gray-500">No supplier or restock history for these parts yet.</p>
+        </div>
+      )}
+
+      {suppliers.length > 0 && (
+        <>
+          {/* Highlights */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <HighlightCard icon={Trophy} tone="bg-blue-50 border-blue-200 text-blue-800" label="Most supplied" row={most}>
+              {most && <><b>{most.units_supplied}</b> units over {most.deliveries} deliver{most.deliveries === 1 ? "y" : "ies"} · {formatOwed(most.total_spent)}</>}
+            </HighlightCard>
+            <HighlightCard icon={TrendingDown} tone="bg-green-50 border-green-200 text-green-800" label="Cheapest price ever" row={cheapest}>
+              {cheapest && <PricePoint point={cheapest.lowest_price} strong />}
+            </HighlightCard>
+            <HighlightCard icon={Clock} tone="bg-emerald-50 border-emerald-200 text-emerald-800" label="Cheapest last price" row={cheapestNow}>
+              {cheapestNow && <PricePoint point={cheapestNow.latest_price} strong />}
+            </HighlightCard>
+          </div>
+
+          {/* Desktop table */}
+          <div className="hidden md:block bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
+            <table className="w-full text-sm">
+              <thead className="bg-gray-50 text-[11px] uppercase tracking-wider text-gray-500">
+                <tr>
+                  <th className="text-left font-bold px-4 py-3">Supplier</th>
+                  <th className="text-left font-bold px-4 py-3 w-48">Units supplied</th>
+                  <th className="text-right font-bold px-4 py-3">Deliveries</th>
+                  <th className="text-left font-bold px-4 py-3">Lowest price</th>
+                  <th className="text-left font-bold px-4 py-3">Last price</th>
+                  <th className="text-right font-bold px-4 py-3">Avg price</th>
+                  <th className="text-right font-bold px-4 py-3">Total spent</th>
+                  <th className="w-8"></th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {suppliers.map((row) => {
+                  const open = expanded === rowKey(row);
+                  return (
+                    <React.Fragment key={rowKey(row)}>
+                      <tr className="hover:bg-gray-50 cursor-pointer align-top" onClick={() => toggle(row)}>
+                        <td className="px-4 py-3">
+                          {supplierName(row)}
+                          <RowBadges row={row} highlights={highlights} />
+                        </td>
+                        <td className="px-4 py-3">
+                          <p className="font-bold text-gray-900">
+                            {row.units_supplied}
+                            {row.units_returned > 0 && <span className="text-xs font-semibold text-red-500"> (−{row.units_returned} returned)</span>}
+                          </p>
+                          <div className="h-1.5 bg-gray-100 rounded-full mt-1.5">
+                            <div className="h-1.5 bg-blue-500 rounded-full" style={{ width: `${(row.units_supplied / maxUnits) * 100}%` }} />
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 text-right font-semibold">{row.deliveries}</td>
+                        <td className="px-4 py-3"><PricePoint point={row.lowest_price} /></td>
+                        <td className="px-4 py-3"><PricePoint point={row.latest_price} /></td>
+                        <td className="px-4 py-3 text-right font-semibold whitespace-nowrap">{row.avg_price ? formatOwed(row.avg_price) : "—"}</td>
+                        <td className="px-4 py-3 text-right font-semibold whitespace-nowrap">{formatOwed(row.total_spent)}</td>
+                        <td className="px-2 py-3 text-gray-400">
+                          <ChevronDown size={18} className={`transition-transform ${open ? "rotate-180" : ""}`} />
+                        </td>
+                      </tr>
+                      {open && (
+                        <tr>
+                          <td colSpan={8} className="bg-gray-50 px-4 py-3">
+                            <PartBreakdown parts={row.parts} />
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Mobile cards */}
+          <div className="md:hidden space-y-3">
+            {suppliers.map((row) => {
+              const open = expanded === rowKey(row);
+              return (
+                <div key={rowKey(row)} className="bg-white rounded-2xl border border-gray-100 shadow-sm p-4" onClick={() => toggle(row)}>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      {supplierName(row)}
+                      <RowBadges row={row} highlights={highlights} />
+                    </div>
+                    <ChevronDown size={18} className={`text-gray-400 shrink-0 transition-transform ${open ? "rotate-180" : ""}`} />
+                  </div>
+                  <div className="mt-3">
+                    <p className="text-sm">
+                      <b>{row.units_supplied}</b> units · {row.deliveries} deliver{row.deliveries === 1 ? "y" : "ies"}
+                      {row.units_returned > 0 && <span className="text-red-500"> · −{row.units_returned} returned</span>}
+                    </p>
+                    <div className="h-1.5 bg-gray-100 rounded-full mt-1.5">
+                      <div className="h-1.5 bg-blue-500 rounded-full" style={{ width: `${(row.units_supplied / maxUnits) * 100}%` }} />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3 mt-3 text-sm">
+                    <div>
+                      <p className="text-[10px] uppercase font-bold text-gray-400">Lowest price</p>
+                      <PricePoint point={row.lowest_price} />
+                    </div>
+                    <div>
+                      <p className="text-[10px] uppercase font-bold text-gray-400">Last price</p>
+                      <PricePoint point={row.latest_price} />
+                    </div>
+                    <div>
+                      <p className="text-[10px] uppercase font-bold text-gray-400">Avg price</p>
+                      <p className="font-semibold">{row.avg_price ? formatOwed(row.avg_price) : "—"}</p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] uppercase font-bold text-gray-400">Total spent</p>
+                      <p className="font-semibold">{formatOwed(row.total_spent)}</p>
+                    </div>
+                  </div>
+                  {open && (
+                    <div className="mt-3 pt-3 border-t border-gray-100">
+                      <PartBreakdown parts={row.parts} />
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          <p className="text-[11px] text-gray-400">
+            Units are net of returns. Fully returned batches are left out of prices. Tap a supplier to see each part.
+          </p>
+        </>
+      )}
+    </div>
+  );
+};
+
 const SupplierPage = () => {
   const location = useLocation();
   const [suppliers, setSuppliers] = useState([]);
@@ -272,6 +596,9 @@ const SupplierPage = () => {
   const [loading, setLoading] = useState(true);
   const [saveLoading, setSaveLoading] = useState(false);
   const [searchTerm, setSearchTerm] = useState(location.state?.search || "");
+  // "suppliers" searches the directory; "part" compares suppliers of a part.
+  const [searchMode, setSearchMode] = useState("suppliers");
+  const [partQuery, setPartQuery] = useState("");
 
   // UI States
   const [showForm, setShowForm] = useState(false);
@@ -462,19 +789,52 @@ const SupplierPage = () => {
       )}
 
       {/* --- SEARCH BAR --- */}
-      <div className="relative mb-6 w-full md:max-w-md">
-        <Search className="absolute left-3 top-3 text-gray-400" size={20} />
-        <input
-          type="text"
-          placeholder="Search by name, contact person or bank account..."
-          className="w-full pl-10 p-3 border border-gray-300 rounded-lg shadow-sm focus:ring-2 focus:ring-red-500 focus:outline-none transition"
-          value={searchTerm}
-          onChange={(e) => setSearchTerm(e.target.value)}
-        />
+      <div className="flex flex-col md:flex-row md:items-center gap-3 mb-6">
+        <div className="relative w-full md:max-w-md">
+          <Search className="absolute left-3 top-3 text-gray-400" size={20} />
+          <input
+            type="text"
+            placeholder={
+              searchMode === "part"
+                ? "Search a part name or number..."
+                : "Search by name, contact person or bank account..."
+            }
+            className="w-full pl-10 p-3 border border-gray-300 rounded-lg shadow-sm focus:ring-2 focus:ring-red-500 focus:outline-none transition"
+            value={searchMode === "part" ? partQuery : searchTerm}
+            onChange={(e) =>
+              searchMode === "part" ? setPartQuery(e.target.value) : setSearchTerm(e.target.value)
+            }
+          />
+        </div>
+        <div className="inline-flex self-start md:self-auto bg-gray-200 rounded-lg p-1 text-sm font-bold">
+          {[
+            ["suppliers", "Suppliers", Truck],
+            ["part", "By part", Package],
+          ].map(([mode, label, Icon]) => (
+            <button
+              key={mode}
+              type="button"
+              onClick={() => setSearchMode(mode)}
+              className={`flex items-center gap-1.5 px-4 py-2 rounded-md transition ${
+                searchMode === mode ? "bg-white text-red-700 shadow-sm" : "text-gray-600 hover:text-gray-900"
+              }`}
+            >
+              <Icon size={16} /> {label}
+            </button>
+          ))}
+        </div>
       </div>
 
       {/* --- SUPPLIERS GRID --- */}
-      {loading ? (
+      {searchMode === "part" ? (
+        <PartSupplierComparison
+          query={partQuery}
+          onOpenSupplier={(name) => {
+            setSearchTerm(name);
+            setSearchMode("suppliers");
+          }}
+        />
+      ) : loading ? (
         <div className="flex flex-col items-center justify-center py-20 text-gray-500">
           <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-red-700 mb-2"></div>
           <p>Loading Directory...</p>

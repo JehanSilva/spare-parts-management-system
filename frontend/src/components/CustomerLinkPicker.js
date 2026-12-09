@@ -3,6 +3,7 @@ import { Search, UserPlus, UserCheck, Loader2 } from "lucide-react";
 import { fetchCustomers, createCustomer } from "../services/api";
 import NamePrefixSelect from "./forms/NamePrefixSelect";
 import { customerDisplayName } from "./customerName";
+import { caseOnChange, titleCaseName } from "./titleCase";
 
 // Pure "find-or-create a Customer" picker — has no knowledge of vehicles.
 // The caller decides what to do with the selected/created Customer via
@@ -41,6 +42,22 @@ const CustomerLinkPicker = ({ onSelect, onCancel }) => {
     };
   }, [searchTerm, mode]);
 
+  // Open the new-customer form carrying over what was searched: a number goes
+  // to the phone field, anything else to the name. Fields already filled in
+  // the form are left alone.
+  const startNew = () => {
+    const typed = searchTerm.trim();
+    if (typed) {
+      const looksLikePhone = /^[+\d][\d\s-]*$/.test(typed) && typed.replace(/\D/g, "").length >= 3;
+      setNewForm((p) =>
+        looksLikePhone
+          ? { ...p, phone: p.phone || typed }
+          : { ...p, name: p.name || titleCaseName(typed) }
+      );
+    }
+    setMode("new");
+  };
+
   const handleSelect = async (customer) => {
     setLinkingId(customer.id);
     try {
@@ -51,7 +68,7 @@ const CustomerLinkPicker = ({ onSelect, onCancel }) => {
   };
 
   const handleCreate = async () => {
-    if (!newForm.name.trim()) return;
+    if (creating || !newForm.name.trim()) return;
     setCreating(true);
     try {
       const newCustomer = await createCustomer({
@@ -66,6 +83,12 @@ const CustomerLinkPicker = ({ onSelect, onCancel }) => {
   };
 
   if (mode === "new") {
+    const saveOnEnter = (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        handleCreate();
+      }
+    };
     return (
       <div className="bg-blue-50 border border-blue-200 rounded-xl p-3 space-y-2">
         <p className="text-[10px] font-bold text-blue-700 uppercase tracking-wider flex items-center gap-1">
@@ -81,14 +104,18 @@ const CustomerLinkPicker = ({ onSelect, onCancel }) => {
           <input
             type="text"
             placeholder="Customer Name *"
+            autoFocus={!newForm.name}
+            onKeyDown={saveOnEnter}
             value={newForm.name}
-            onChange={(e) => setNewForm((p) => ({ ...p, name: e.target.value }))}
+            onChange={caseOnChange(titleCaseName, (name) => setNewForm((p) => ({ ...p, name })))}
             className="flex-1 min-w-0 px-2.5 py-2 text-sm bg-white border border-blue-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-blue-400"
           />
         </div>
         <input
           type="text"
           placeholder="Phone (optional)"
+          autoFocus={!!newForm.name && !newForm.phone}
+          onKeyDown={saveOnEnter}
           value={newForm.phone}
           onChange={(e) => setNewForm((p) => ({ ...p, phone: e.target.value }))}
           className="w-full px-2.5 py-2 text-sm bg-white border border-blue-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-blue-400"
@@ -124,7 +151,7 @@ const CustomerLinkPicker = ({ onSelect, onCancel }) => {
           <UserCheck size={11} /> Link Customer
         </p>
         <button
-          onClick={() => setMode("new")}
+          onClick={startNew}
           className="text-[10px] font-bold text-amber-700 hover:text-amber-900 flex items-center gap-1"
         >
           <UserPlus size={11} /> New Customer
@@ -137,7 +164,7 @@ const CustomerLinkPicker = ({ onSelect, onCancel }) => {
           autoFocus
           placeholder="Search by name or phone..."
           value={searchTerm}
-          onChange={(e) => setSearchTerm(e.target.value)}
+          onChange={caseOnChange(titleCaseName, setSearchTerm)}
           className="w-full pl-7 pr-2.5 py-2 text-sm bg-white border border-blue-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-blue-400"
         />
       </div>
@@ -149,8 +176,8 @@ const CustomerLinkPicker = ({ onSelect, onCancel }) => {
         ) : searchTerm.trim() && results.length === 0 ? (
           <p className="text-[11px] text-gray-400 text-center py-2">
             No customers found.{" "}
-            <button onClick={() => setMode("new")} className="text-blue-600 font-bold underline">
-              Create new
+            <button onClick={startNew} className="text-blue-600 font-bold underline">
+              Create "{searchTerm.trim()}"
             </button>
           </p>
         ) : (

@@ -18,6 +18,7 @@ urlpatterns = [
     path('suppliers/<int:pk>/update/', views.update_supplier, name='update_supplier'),
     path('suppliers/<int:pk>/delete/', views.delete_supplier, name='delete_supplier'),
     path('suppliers/balances/', views.get_supplier_balances, name='get_supplier_balances'),
+    path('suppliers/part-comparison/', views.part_supplier_comparison, name='part_supplier_comparison'),
 
     # Supplier invoices & cheques (what we owe suppliers and how it's paid)
     path('supplier-invoices/', views.get_supplier_invoices, name='get_supplier_invoices'),

@@ -110,6 +110,10 @@ export const deleteSupplier = async (id) =>
   await API.delete(`/suppliers/${id}/delete/`);
 // What we owe each supplier: [{ supplier, outstanding, overdue_amount, ... }]
 export const fetchSupplierBalances = async () => (await API.get("/suppliers/balances/")).data;
+// Suppliers of every part whose name/number matches q, compared: units
+// supplied, prices, and highlights (most supplied, cheapest).
+export const fetchPartSupplierComparison = async (q) =>
+  (await API.get("/suppliers/part-comparison/", { params: { q } })).data;
 
 // --- SUPPLIER INVOICES & CHEQUES ---
 // params: { supplier, status: unpaid|partial|paid|open|overdue, search }

@@ -6,6 +6,7 @@ import { getVehicleInfo, billingFileName, printWithTitle } from "../components/b
 import WhatsAppShareFlow from "../components/WhatsAppShareFlow";
 import { useSettings } from "../context/SettingsContext";
 import AlertComponent from "../components/AlertComponent";
+import { caseOnChange, titleCaseName } from "../components/titleCase";
 import {
   Search,
   FileText,
@@ -97,7 +98,7 @@ const EditSaleModal = ({ isOpen, sale, onClose, onSave }) => {
             <label className="block text-sm font-semibold text-gray-700 mb-1">Customer Name</label>
             <input 
               value={customerName}
-              onChange={(e) => setCustomerName(e.target.value)}
+              onChange={caseOnChange(titleCaseName, setCustomerName)}
               className="w-full p-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-red-500 outline-none"
               placeholder="Enter customer name"
             />

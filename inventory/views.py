@@ -6,11 +6,12 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from django.utils import timezone
+from django.conf import settings
 from django.utils.dateparse import parse_date, parse_datetime
 from datetime import date, datetime, timedelta
 from django.db.models.functions import TruncDate, Coalesce, Replace, Upper
 from rest_framework import status
-from django.db.models import Sum, F, Value, DecimalField
+from django.db.models import Sum, F, Value, DecimalField, Count, Min, Max
 from .models import InterchangeGroup, Part, Supplier, Sale, SaleItem, ActiveCart, Employee, Attendance, Payroll, Holiday, RestockRecord, Customer, CustomerVehicle, Estimate, RepairService, VehicleInspection, INSPECTION_NUMBER_START, PurchaseOrder, PurchaseOrderItem, SupplierInvoice, SupplierCheque, ChequeAllocation, ChequeBank, ChequeBook
 from .serializers import PartSerializer, SupplierSerializer, SaleSerializer, PartMinimalSerializer, ActiveCartSerializer, EmployeeSerializer, AttendanceSerializer, PayrollSerializer, HolidaySerializer, RestockEntrySerializer, RestockRecordSerializer, CustomerSerializer, CustomerVehicleSerializer, EstimateSerializer, RepairServiceSerializer, VehicleInspectionSerializer, build_vehicle_registry_context, PurchaseOrderSerializer, SupplierInvoiceSerializer, SupplierChequeSerializer, ChequeBankSerializer, ChequeBookSerializer, invoice_payment_info
 from decimal import Decimal, InvalidOperation
@@ -57,8 +58,65 @@ def get_customers(request):
             Q(phone__icontains=search) |
             Q(vehicles__vehicle_number__icontains=search)
         ).distinct()
-    serializer = CustomerSerializer(qs, many=True)
+    customers = list(qs)
+    serializer = CustomerSerializer(customers, many=True, context=customer_sale_stats(customers))
     return Response(serializer.data)
+
+
+def _sale_stats_rows(sales, key):
+    """Completed-sale stats grouped by `key`: visits, total spent, still owed
+    (credit / part-paid balances), first and last visit."""
+    rows = (sales.filter(status='COMPLETED')
+            .values(key)
+            .annotate(
+                visits=Count('id'),
+                spent=Coalesce(Sum('total_amount'), Value(Decimal('0')), output_field=DecimalField(max_digits=14, decimal_places=2)),
+                owed=Coalesce(
+                    Sum(F('total_amount') - F('amount_paid'), filter=Q(payment_status__in=('PARTIAL', 'CREDIT'))),
+                    Value(Decimal('0')), output_field=DecimalField(max_digits=14, decimal_places=2),
+                ),
+                first_visit=Min('created_at'),
+                last_visit=Max('created_at'),
+                # Odometer readings taken at the jobs, for how far it's driven.
+                low_km=Min('mileage'),
+                high_km=Max('mileage'),
+                low_km_at=Min('created_at', filter=Q(mileage__isnull=False)),
+                high_km_at=Max('created_at', filter=Q(mileage__isnull=False)),
+            ))
+    return {
+        row[key]: {
+            'visits': row['visits'], 'spent': row['spent'], 'owed': max(row['owed'], Decimal('0')),
+            'first_visit': row['first_visit'], 'last_visit': row['last_visit'],
+            'km_per_month': _km_per_month(row),
+        }
+        for row in rows
+    }
+
+
+def _km_per_month(row):
+    """Average distance driven per month between the first and last odometer
+    reading taken at a job — None until two readings at least two weeks apart."""
+    if row['low_km'] is None or row['high_km'] is None or not row['low_km_at'] or not row['high_km_at']:
+        return None
+    days = (row['high_km_at'] - row['low_km_at']).days
+    if days < 14 or row['high_km'] <= row['low_km']:
+        return None
+    return round((row['high_km'] - row['low_km']) / (days / 30.44))
+
+
+def customer_sale_stats(customers):
+    """Serializer context with per-customer and per-plate sale stats for a
+    list of customers — two grouped queries however long the list is.
+    Vehicles are matched by plate because a sale only stores it as text."""
+    ids = [c.pk for c in customers]
+    plates = {(v.vehicle_number or '').upper() for c in customers for v in c.vehicles.all()}
+    plates.discard('')
+    return {
+        'customer_stats': _sale_stats_rows(Sale.objects.filter(customer_id__in=ids), 'customer_id'),
+        'vehicle_stats': _sale_stats_rows(
+            Sale.objects.annotate(plate=Upper('vehicle_number')).filter(plate__in=plates), 'plate'
+        ) if plates else {},
+    }
 
 
 
@@ -127,7 +185,12 @@ def get_customer_vehicles(request):
             Q(customer__name__icontains=search) |
             Q(customer__phone__icontains=search)
         )
-    return Response(CustomerVehicleSerializer(qs, many=True).data)
+    vehicles = list(qs)
+    plates = {(v.vehicle_number or '').upper() for v in vehicles} - {''}
+    context = {'vehicle_stats': _sale_stats_rows(
+        Sale.objects.annotate(plate=Upper('vehicle_number')).filter(plate__in=plates), 'plate'
+    ) if plates else {}}
+    return Response(CustomerVehicleSerializer(vehicles, many=True, context=context).data)
 
 
 @api_view(['POST'])
@@ -379,6 +442,24 @@ def add_vehicle(request):
         serializer.save()
         return Response(serializer.data, status=status.HTTP_201_CREATED)
     return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+# --- SERVER CLOCK ---
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def server_time(request):
+    """
+    The server's clock, for the frontend to sync to so a device with a wrong
+    date or time zone can't stamp records with it. `now` is the exact instant
+    (UTC, ms precision); `today` is the shop's date (TIME_ZONE, Asia/Colombo).
+    Public: the login page and the clock sync run before there's a token.
+    """
+    now = timezone.now()
+    return Response({
+        "now": now.isoformat(timespec='milliseconds'),
+        "timezone": settings.TIME_ZONE,
+        "today": timezone.localdate(now).isoformat(),
+    })
+
 
 # --- SUPPLIER VIEWS ---
 @api_view(['GET'])
@@ -715,34 +796,45 @@ def add_part(request):
 
         existing_part.save()
 
+        record = None
         if new_qty > 0:
-            RestockRecord.objects.create(
+            record = RestockRecord.objects.create(
                 part=existing_part,
                 supplier=existing_part.supplier,
                 quantity=new_qty,
                 buy_price=buy_price_for_record,
+                invoice_number=str(data.get('invoice_number') or '').strip()[:100],
                 notes="Added via Add Part form (duplicate part number)",
             )
 
         return Response({
             "message": f"Part exists. Stock increased by {new_qty}. Total: {existing_part.stock_qty}",
             "id": existing_part.id,
-            "stock_qty": existing_part.stock_qty
+            "stock_qty": existing_part.stock_qty,
+            # Lets the form ask for this batch's invoice number afterwards.
+            "restock_record_id": record.pk if record else None,
         }, status=status.HTTP_200_OK)
 
     # --- CREATE NEW MODE ---
     serializer = PartSerializer(data=data)
     if serializer.is_valid():
         part = serializer.save()
+        record = None
         if part.stock_qty > 0:
-            RestockRecord.objects.create(
+            record = RestockRecord.objects.create(
                 part=part,
                 supplier=part.supplier,
                 quantity=part.stock_qty,
                 buy_price=part.buy_price,
+                invoice_number=str(data.get('invoice_number') or '').strip()[:100],
                 notes="Initial stock on item creation",
             )
-        return Response(serializer.data, status=status.HTTP_201_CREATED)
+        # restock_record_id lets the form ask for the invoice number afterwards
+        # (set through edit_restock_record) when it wasn't sent with the part.
+        return Response(
+            {**serializer.data, "restock_record_id": record.pk if record else None},
+            status=status.HTTP_201_CREATED,
+        )
 
     return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
@@ -917,6 +1009,7 @@ def restock_part(request, pk):
             { "supplier_id": 2, "quantity": 5,  "buy_price": 1450.00, "notes": "" }
         ],
         "sell_price": 1800.00,  # optional; defaults to the part's current sell_price
+        "min_sell_price": 1600.00,  # optional; "" clears the discount limit, absent leaves it
         "restock_date": "2026-11-10"  # optional; the day the stock arrived (not in the future)
     }
     """
@@ -934,6 +1027,26 @@ def restock_part(request, pk):
             return Response({"error": "Invalid sell_price."}, status=status.HTTP_400_BAD_REQUEST)
         if sell_price < 0:
             return Response({"error": "sell_price must be ≥ 0."}, status=status.HTTP_400_BAD_REQUEST)
+
+    # Minimum selling price (the POS discount floor), same rules as the part
+    # form: blank clears it, and it can't sit above the selling price.
+    has_min = 'min_sell_price' in request.data
+    min_sell_price = None
+    if has_min:
+        raw_min = request.data.get('min_sell_price')
+        if raw_min not in (None, ''):
+            try:
+                min_sell_price = Decimal(str(raw_min))
+            except (InvalidOperation, ValueError):
+                return Response({"error": "Invalid minimum selling price."}, status=status.HTTP_400_BAD_REQUEST)
+            if min_sell_price < 0:
+                return Response({"error": "Minimum selling price must be ≥ 0."}, status=status.HTTP_400_BAD_REQUEST)
+            effective_sell = sell_price if sell_price is not None else part.sell_price
+            if min_sell_price > effective_sell:
+                return Response(
+                    {"error": "Minimum selling price can't be above the selling price."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
 
     # Back-dating: the day the stock arrived, at the current time of day so
     # same-day records keep their order. Today (or nothing) means now.
@@ -979,7 +1092,11 @@ def restock_part(request, pk):
             'notes': entry.get('notes', ''),
         })
 
-    records, total_added_qty, new_avg_price = _apply_restock(part, entries, sell_price=sell_price, restocked_at=restocked_at)
+    with transaction.atomic():
+        records, total_added_qty, new_avg_price = _apply_restock(part, entries, sell_price=sell_price, restocked_at=restocked_at)
+        if has_min:
+            part.min_sell_price = min_sell_price
+            part.save(update_fields=['min_sell_price'])
 
     return Response({
         "part": PartSerializer(part).data,
@@ -1277,6 +1394,24 @@ def create_sale(request):
             total_amount += (unit_price - discount) * quantity
             continue
 
+        if item_type == 'OUTSIDE':
+            # A part bought in for this job: not in the catalogue, so no stock
+            # to check — just a name and what it cost the shop.
+            if not str(item.get('description', '')).strip():
+                return Response({"error": "An outside part is missing its name."}, status=status.HTTP_400_BAD_REQUEST)
+            raw_cost = item.get('unit_cost')
+            try:
+                item['unit_cost'] = Decimal(str(raw_cost)) if raw_cost not in (None, '') else Decimal('0')
+            except (InvalidOperation, TypeError, ValueError):
+                return Response({"error": "An outside part's buy price is not a valid amount."}, status=status.HTTP_400_BAD_REQUEST)
+            if item['unit_cost'] < 0:
+                return Response({"error": "An outside part's buy price can't be negative."}, status=status.HTTP_400_BAD_REQUEST)
+            unit_price = float(item['unit_price'])
+            discount = float(item.get('discount', 0))
+            quantity = int(item.get('quantity', 1))
+            total_amount += (unit_price - discount) * quantity
+            continue
+
         try:
             part = Part.objects.get(id=item['part_id'])
             if part.stock_qty < item['quantity']:
@@ -1312,8 +1447,21 @@ def create_sale(request):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
+    # A redone sale keeps the id — and so the invoice number — it had before
+    # it was reversed, as long as nothing else has taken it since.
+    reuse_id = None
+    raw_original = data.get('original_sale_id')
+    if raw_original:
+        try:
+            candidate = uuid.UUID(str(raw_original))
+        except (ValueError, TypeError, AttributeError):
+            candidate = None
+        if candidate and not Sale.objects.filter(pk=candidate).exists():
+            reuse_id = candidate
+
     # 3. Create the Sale Record
     sale = Sale.objects.create(
+        **({'id': reuse_id} if reuse_id else {}),
         customer_name=customer_name,
         vehicle_number=vehicle_number,
         customer_id=customer_id,
@@ -1355,6 +1503,18 @@ def create_sale(request):
                 unit_price=item['unit_price'],
                 unit_cost=item['unit_cost'],
                 discount=item.get('discount', 0),
+            )
+            continue
+        if item_type == 'OUTSIDE':
+            SaleItem.objects.create(
+                sale=sale,
+                item_type='OUTSIDE',
+                description=str(item.get('description', '')).strip(),
+                quantity=item.get('quantity', 1),
+                unit_price=item['unit_price'],
+                unit_cost=item['unit_cost'],
+                discount=item.get('discount', 0),
+                warranty_period_months=item.get('warranty', 0) or 0,
             )
             continue
 
@@ -1475,6 +1635,20 @@ def reverse_sale(request, pk):
             })
             continue
 
+        if item.item_type == 'OUTSIDE' or item.part_id is None:
+            cart_items.append({
+                'id': f"outside_{uuid.uuid4().hex}",
+                'item_type': 'OUTSIDE',
+                'name': item.description,
+                'sell_price': unit_price,
+                'buy_price': float(item.unit_cost or 0),
+                'quantity': item.quantity,
+                'discountAmount': discount,
+                'discountPercentInput': str(percent) if discount else "",
+                'warranty': item.warranty_period_months,
+            })
+            continue
+
         part = item.part
         if sale.status != 'CANCELLED':
             part.stock_qty += item.quantity
@@ -1516,6 +1690,7 @@ def reverse_sale(request, pk):
         payment_mode=payment_mode,
         partial_amount_paid=partial_amount_paid,
         credit_note=(sale.credit_note or '') if payment_mode != 'PAID' else '',
+        original_sale_id=sale.id,
     )
 
     sale.delete()
@@ -2200,12 +2375,14 @@ def _sales_summary(start, end):
         sale_profit = zero
         sale_items = []
         for item in sale.items.all():
-            is_labor = item.item_type == 'LABOR' or item.part_id is None
+            is_labor = item.item_type == 'LABOR'
+            # Bought in for the job: a part for the maths, but no catalogue row.
+            is_outside = not is_labor and item.part_id is None
             buy_price = item.cost_price or zero
             line_total = item.total_price
             line_profit = (item.unit_price - item.discount - buy_price) * item.quantity
             line_discount = item.discount * item.quantity
-            raised = not is_labor and item.list_price is not None and item.unit_price > item.list_price
+            raised = not is_labor and not is_outside and item.list_price is not None and item.unit_price > item.list_price
 
             sale_profit += line_profit
             t["discount_total"] += line_discount
@@ -2223,10 +2400,10 @@ def _sales_summary(start, end):
                 "sale_id": str(sale.id),
                 "time": local.strftime('%H:%M'),
                 "vehicle_number": sale.vehicle_number or "",
-                "item_type": 'LABOR' if is_labor else 'PART',
-                "part_id": None if is_labor else str(item.part_id),
-                "part_name": item.description if is_labor else item.part.name,
-                "part_number": "" if is_labor else item.part.part_number,
+                "item_type": 'LABOR' if is_labor else 'OUTSIDE' if is_outside else 'PART',
+                "part_id": None if (is_labor or is_outside) else str(item.part_id),
+                "part_name": item.description if (is_labor or is_outside) else item.part.name,
+                "part_number": "" if (is_labor or is_outside) else item.part.part_number,
                 "unit_price": item.unit_price,
                 "list_price": item.list_price,
                 "price_raised": raised,
@@ -2268,6 +2445,10 @@ def _sales_summary(start, end):
         "parts_revenue": t["parts_revenue"],
         "labor_revenue": t["labor_revenue"],
         "labor_cost": t["labor_cost"],
+        # Gross profit split by where it came from: parts (stocked and
+        # outside) after their cost, and labour after any outside repair cost.
+        "parts_profit": t["parts_revenue"] - cogs,
+        "labor_profit": t["labor_revenue"] - t["labor_cost"],
         "discount_total": t["discount_total"],
         "collected": t["collected"],
         "balance_due": max(revenue - t["collected"], zero),
@@ -2488,10 +2669,15 @@ def monthly_report(request):
     # Best sellers by quantity; labour is one line on its own.
     parts = {}
     for row in items:
-        if row["item_type"] != 'PART':
+        if row["item_type"] == 'PART':
+            key, number = row["part_id"], row["part_number"]
+        elif row["item_type"] == 'OUTSIDE':
+            # Not in the catalogue: the same part bought in twice is matched by name.
+            key, number = f"outside:{normalize_repair_description(row['part_name'])}", "Outside part"
+        else:
             continue
-        p = parts.setdefault(row["part_id"], {
-            "part_id": row["part_id"], "part_name": row["part_name"], "part_number": row["part_number"],
+        p = parts.setdefault(key, {
+            "part_id": row["part_id"], "part_name": row["part_name"], "part_number": number,
             "quantity": 0, "revenue": zero, "profit": zero,
         })
         p["quantity"] += row["quantity"]
@@ -2987,6 +3173,7 @@ def sync_active_carts(request):
                 'payment_mode': cart.get('payment_mode') or 'PAID',
                 'partial_amount_paid': cart.get('partial_amount_paid', ''),
                 'credit_note': cart.get('credit_note', ''),
+                'original_sale_id': cart.get('original_sale_id') or None,
             }
         )
 
@@ -3172,6 +3359,9 @@ def mark_attendance_sheet(request):
         return Response({"error": "A valid date (YYYY-MM-DD) is required."}, status=status.HTTP_400_BAD_REQUEST)
 
     saved = []
+    now = timezone.now()
+    in_future = target_date > timezone.localdate()
+    existing = {a.employee_id: a for a in Attendance.objects.filter(date=target_date)}
     for item in request.data.get('attendances', []):
         emp_id = item.get('employee')
         if not emp_id:
@@ -3198,11 +3388,103 @@ def mark_attendance_sheet(request):
                 'is_paid': bool(item.get('is_paid', False)),
             }
         defaults['notes'] = item.get('notes', '') or ''
+        # Leave marked before the day is "booked earlier"; it stays booked
+        # while it's edited later, and stops being leave if marked present.
+        try:
+            before = existing.get(int(emp_id))
+        except (TypeError, ValueError):
+            before = None
+        if status_val == 'PRESENT':
+            defaults['booked_at'] = None
+        elif before is not None and before.booked_at:
+            defaults['booked_at'] = before.booked_at
+        else:
+            defaults['booked_at'] = now if in_future else None
 
         att, _ = Attendance.objects.update_or_create(employee_id=emp_id, date=target_date, defaults=defaults)
         saved.append(att)
 
     return Response({"saved": AttendanceSerializer(saved, many=True).data})
+
+
+_MAX_LEAVE_DAYS = 366
+
+
+@api_view(['POST'])
+@transaction.atomic
+def book_leave(request):
+    """
+    Book leave an employee asked for ahead of time, over a date range, so
+    those days are already marked and don't need attendance on the day.
+
+    Body: { employee, start_date, end_date (default start_date),
+            status: ABSENT (full day) | HALF_DAY | SHORT_LEAVE,
+            leave_reason, is_paid, notes }
+
+    Marks only the employee's own working days: days off, holidays and days
+    before they joined are skipped, and so is any day that's already marked,
+    so booking never overwrites attendance (change those from the calendar).
+    Booked leave is "informed" — they told us beforehand — and days still to
+    come are stamped booked_at ("booked earlier").
+    Returns { saved: [...marks], skipped: [{ date, reason }] }.
+    """
+    data = request.data
+    employee = Employee.objects.filter(pk=data.get('employee')).first()
+    if employee is None:
+        return Response({"error": "Choose an employee."}, status=status.HTTP_400_BAD_REQUEST)
+
+    start = _parse_iso_date(data.get('start_date'))
+    end = _parse_iso_date(data.get('end_date')) if data.get('end_date') else start
+    if not start or not end:
+        return Response({"error": "Valid dates (YYYY-MM-DD) are required."}, status=status.HTTP_400_BAD_REQUEST)
+    if end < start:
+        return Response({"error": "The last day can't be before the first day."}, status=status.HTTP_400_BAD_REQUEST)
+    if (end - start).days + 1 > _MAX_LEAVE_DAYS:
+        return Response({"error": "Leave can be booked for at most a year at a time."}, status=status.HTTP_400_BAD_REQUEST)
+
+    status_val = data.get('status') or 'ABSENT'
+    if status_val not in _ATTENDANCE_STATUSES or status_val == 'PRESENT':
+        return Response({"error": "Leave must be a full day, half day or short leave."}, status=status.HTTP_400_BAD_REQUEST)
+    reason = data.get('leave_reason') or ''
+    if reason and reason not in _LEAVE_REASONS:
+        return Response({"error": f"Unknown leave reason '{reason}'."}, status=status.HTTP_400_BAD_REQUEST)
+
+    holidays = set(Holiday.objects.filter(date__range=(start, end)).values_list('date', flat=True))
+    marked = set(
+        Attendance.objects.filter(employee=employee, date__range=(start, end)).values_list('date', flat=True)
+    )
+    working_days = employee.working_days or []
+
+    saved, skipped = [], []
+    booked_at = timezone.now()
+    today = timezone.localdate()
+    day = start
+    while day <= end:
+        why = None
+        if employee.date_joined and day < employee.date_joined:
+            why = "before they joined"
+        elif day.strftime('%A') not in working_days:
+            why = "day off"
+        elif day in holidays:
+            why = "holiday"
+        elif day in marked:
+            why = "already marked"
+        if why:
+            skipped.append({"date": day.isoformat(), "reason": why})
+        else:
+            saved.append(Attendance.objects.create(
+                employee=employee, date=day, status=status_val, leave_reason=reason,
+                informed=True, is_paid=bool(data.get('is_paid', False)),
+                notes=str(data.get('notes') or '').strip(),
+                # Only days still to come count as booked earlier.
+                booked_at=booked_at if day > today else None,
+            ))
+        day += timedelta(days=1)
+
+    return Response(
+        {"saved": AttendanceSerializer(saved, many=True).data, "skipped": skipped},
+        status=status.HTTP_201_CREATED if saved else status.HTTP_200_OK,
+    )
 
 
 @api_view(['GET'])

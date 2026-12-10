@@ -36,6 +36,9 @@ import {
   ResponsiveContainer,
   Legend,
 } from "recharts";
+import { shopToday } from "../services/clock";
+import { DailyReportDocument, MonthlyReportDocument } from "../components/ReportDocument";
+import { printWithTitle } from "../components/billingVehicle";
 
 // YYYY-MM-DD in the browser's local time. toISOString() is UTC, which in
 // Sri Lanka (UTC+5:30) still says "yesterday" until 5:30 AM.
@@ -90,6 +93,18 @@ const MetricCard = ({ icon: Icon, label, value, sub, tone }) => (
     <p className={`metric-value text-xl xl:text-2xl font-black ${tone.value || "text-gray-900"}`}>{value}</p>
     {sub && <p className="metric-sub text-xs text-gray-500 mt-1.5 leading-snug">{sub}</p>}
   </div>
+);
+
+// Gross profit by source: parts (incl. outside parts) and labour.
+const ProfitSplit = ({ r }) => (
+  <>
+    <span className={`block font-semibold ${num(r.parts_profit) >= 0 ? "text-gray-700" : "text-red-700"}`}>
+      Parts {formatLKR(r.parts_profit)}
+    </span>
+    <span className={`block font-semibold ${num(r.labor_profit) >= 0 ? "text-gray-700" : "text-red-700"}`}>
+      Labour {formatLKR(r.labor_profit)}
+    </span>
+  </>
 );
 
 const TONES = {
@@ -224,7 +239,14 @@ const DailyContent = ({ r, displayDateStr, onRefresh }) => {
           tone={profit >= 0 ? TONES.green : TONES.red}
           label={profit >= 0 ? "Gross Profit" : "Gross Loss"}
           value={formatLKR(profit)}
-          sub={`Margin ${num(r.margin_percentage).toFixed(1)}% · Markup on parts ${num(r.roi_percentage).toFixed(1)}%`}
+          sub={
+            <>
+              <ProfitSplit r={r} />
+              <span className="block mt-1">
+                Margin {num(r.margin_percentage).toFixed(1)}% · Markup on parts {num(r.roi_percentage).toFixed(1)}%
+              </span>
+            </>
+          }
         />
         <MetricCard
           icon={Package}
@@ -337,12 +359,13 @@ const DailyContent = ({ r, displayDateStr, onRefresh }) => {
                           <div className="flex flex-col gap-0.5">
                             <span className="font-semibold text-gray-900 flex items-center gap-1.5">
                               {item.item_type === "LABOR" && <Wrench size={12} className="text-blue-500 shrink-0" />}
+                              {item.item_type === "OUTSIDE" && <ShoppingBag size={12} className="text-amber-600 shrink-0" />}
                               {item.part_name}
                             </span>
                             <span className="text-[10px] md:text-xs text-gray-500 font-mono">
-                              {item.item_type === "LABOR" ? "Repair / Labour" : item.part_number}
+                              {item.item_type === "LABOR" ? "Repair / Labour" : item.item_type === "OUTSIDE" ? "Outside part" : item.part_number}
                             </span>
-                            {item.item_type === "LABOR" && num(item.unit_cost) > 0 && (
+                            {item.item_type !== "PART" && num(item.unit_cost) > 0 && (
                               <span className="text-[10px] md:text-xs text-gray-500">
                                 Our cost {formatLKR(num(item.unit_cost) * item.quantity)}
                               </span>
@@ -393,6 +416,18 @@ const DailyContent = ({ r, displayDateStr, onRefresh }) => {
                     Total revenue
                   </td>
                   <td className="p-3 text-right text-lg text-gray-900 whitespace-nowrap">{formatLKR(r.today_revenue)}</td>
+                </tr>
+                <tr>
+                  <td colSpan={5} className="p-3 pb-1 text-right text-gray-500 uppercase tracking-wider text-[10px] md:text-xs">
+                    Profit from parts
+                  </td>
+                  <td className="p-3 pb-1 text-right font-bold text-gray-800 whitespace-nowrap">{formatLKR(r.parts_profit)}</td>
+                </tr>
+                <tr>
+                  <td colSpan={5} className="px-3 py-1 text-right text-gray-500 uppercase tracking-wider text-[10px] md:text-xs">
+                    Profit from labour
+                  </td>
+                  <td className="px-3 py-1 text-right font-bold text-gray-800 whitespace-nowrap">{formatLKR(r.labor_profit)}</td>
                 </tr>
                 <tr>
                   <td colSpan={5} className="p-3 text-right text-gray-700 uppercase tracking-wider text-[10px] md:text-xs">
@@ -745,7 +780,14 @@ const MonthlyContent = ({ r, monthStr, today, onRefresh, onOpenDay }) => {
           tone={profit >= 0 ? TONES.green : TONES.red}
           label={profit >= 0 ? "Gross Profit" : "Gross Loss"}
           value={formatLKR(profit)}
-          sub={`Margin ${num(r.margin_percentage).toFixed(1)}% · Markup on parts ${num(r.roi_percentage).toFixed(1)}%`}
+          sub={
+            <>
+              <ProfitSplit r={r} />
+              <span className="block mt-1">
+                Margin {num(r.margin_percentage).toFixed(1)}% · Markup on parts {num(r.roi_percentage).toFixed(1)}%
+              </span>
+            </>
+          }
         />
         <MetricCard
           icon={Package}
@@ -940,7 +982,7 @@ const MonthlyContent = ({ r, monthStr, today, onRefresh, onOpenDay }) => {
               </thead>
               <tbody>
                 {r.top_parts.map((p, i) => (
-                  <tr key={p.part_id} className="border-t border-gray-100">
+                  <tr key={p.part_id || `outside-${p.part_name}`} className="border-t border-gray-100">
                     <td className="p-3 text-gray-400 font-bold">{i + 1}</td>
                     <td className="p-3">
                       <span className="font-semibold text-gray-900 block">{p.part_name}</span>
@@ -991,7 +1033,7 @@ const isISODate = (v) => /^\d{4}-\d{2}-\d{2}$/.test(v || "");
 const isISOMonth = (v) => /^\d{4}-(0[1-9]|1[0-2])$/.test(v || "");
 
 const DailyReportPage = () => {
-  const today = toLocalISO(new Date());
+  const today = shopToday();
   const thisMonth = today.slice(0, 7);
 
   // View, date and month live in the URL (?view=monthly&month=2026-11), so a
@@ -1084,28 +1126,47 @@ const DailyReportPage = () => {
     "px-3 text-gray-500 hover:text-gray-900 hover:bg-gray-50 disabled:opacity-30 disabled:hover:bg-transparent disabled:cursor-not-allowed";
 
   return (
-    <div className="min-h-screen print:min-h-0 bg-gray-50 print:bg-white pb-12 print:pb-0">
-      <div className="max-w-6xl print:max-w-none print:w-full mx-auto p-4 md:p-8 print:p-0">
+    <>
+    <div className="min-h-screen bg-gray-50 pb-12 print:hidden">
+      <div className="max-w-6xl mx-auto p-4 md:p-8">
         {/* --- Header & Actions (hidden in print) --- */}
-        <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between mb-8 print:hidden gap-6">
-          <div className="flex items-center gap-4">
-            <Link
-              to="/"
-              className="p-2 bg-white rounded-full text-gray-400 hover:text-gray-800 hover:bg-gray-100 transition-colors shadow-sm shrink-0"
-            >
-              <ArrowLeft size={24} />
-            </Link>
-            <div>
-              <h1 className="text-2xl md:text-3xl font-bold text-gray-800 leading-tight">
-                {view === "monthly" ? "Monthly Sales Report" : "Daily Sales Report"}
-              </h1>
-              <p className="text-sm md:text-base text-gray-500">
-                {view === "monthly" ? "Month summary, salaries & profit" : "End-of-day summary & analytics"}
-              </p>
+        <div className="mb-8 print:hidden space-y-4">
+          {/* Title, with the download button on the same row */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-center gap-4">
+              <Link
+                to="/"
+                className="p-2 bg-white rounded-full text-gray-400 hover:text-gray-800 hover:bg-gray-100 transition-colors shadow-sm shrink-0"
+              >
+                <ArrowLeft size={24} />
+              </Link>
+              <div>
+                <h1 className="text-2xl md:text-3xl font-bold text-gray-800 leading-tight">
+                  {view === "monthly" ? "Monthly Sales Report" : "Daily Sales Report"}
+                </h1>
+                <p className="text-sm md:text-base text-gray-500">
+                  {view === "monthly" ? "Month summary, salaries & profit" : "End-of-day summary & analytics"}
+                </p>
+              </div>
             </div>
+
+            <button
+              onClick={() =>
+                printWithTitle(
+                  view === "monthly"
+                    ? `NSS Monthly Report - ${monthLabel(selectedMonth)}`
+                    : `NSS Daily Report - ${selectedDate}`
+                )
+              }
+              disabled={loading || !!error || !r}
+              className="shrink-0 w-full sm:w-auto flex justify-center items-center gap-2 bg-red-600 hover:bg-red-700 text-white px-6 py-3 rounded-xl font-bold transition-all shadow-md hover:shadow-lg active:scale-95 whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100"
+            >
+              <Printer size={20} /> Download PDF / Print
+            </button>
           </div>
 
-          <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-3 w-full lg:w-auto">
+          {/* View and date controls on their own row, so they never push the button around */}
+          <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-3">
             <div className="flex bg-white rounded-xl border border-gray-200 shadow-sm p-1">
               {[
                 { id: "daily", label: "Daily", icon: Calendar },
@@ -1185,14 +1246,6 @@ const DailyReportPage = () => {
                 )}
               </>
             )}
-
-            <button
-              onClick={() => window.print()}
-              disabled={loading || !!error || !r}
-              className="flex justify-center items-center gap-2 bg-red-600 hover:bg-red-700 text-white px-6 py-3 rounded-xl font-bold transition-all shadow-md hover:shadow-lg active:scale-95 whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100"
-            >
-              <Printer size={20} /> Download PDF / Print
-            </button>
           </div>
         </div>
 
@@ -1215,6 +1268,18 @@ const DailyReportPage = () => {
         )}
       </div>
     </div>
+
+    {/* Print copy — a report laid out for A4, the only thing printing emits. */}
+    {r && !loading && !error && (
+      <div className="hidden print:block">
+        {view === "monthly" ? (
+          <MonthlyReportDocument r={r} monthLabel={monthLabel(selectedMonth)} today={today} />
+        ) : (
+          <DailyReportDocument r={r} />
+        )}
+      </div>
+    )}
+    </>
   );
 };
 

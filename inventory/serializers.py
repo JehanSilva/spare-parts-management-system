@@ -16,6 +16,10 @@ class VehicleSerializer(serializers.ModelSerializer):
         fields = '__all__'
 
 
+# What a customer or vehicle with no completed sales shows.
+EMPTY_SALE_STATS = {'visits': 0, 'spent': Decimal('0'), 'owed': Decimal('0'), 'first_visit': None, 'last_visit': None, 'km_per_month': None}
+
+
 # --- 2b. CUSTOMER VEHICLE (independent master data, optionally linked to a Customer) ---
 class CustomerBasicSerializer(serializers.ModelSerializer):
     """Lightweight Customer view for nesting — avoids circular nesting with
@@ -31,10 +35,20 @@ class CustomerBasicSerializer(serializers.ModelSerializer):
 
 class CustomerVehicleSerializer(serializers.ModelSerializer):
     customer_details = CustomerBasicSerializer(source='customer', read_only=True)
+    # Visits / spend for this plate. Only filled in where the view has worked
+    # them out in bulk (the customer list, via context['vehicle_stats']);
+    # null everywhere else rather than a query per vehicle.
+    stats = serializers.SerializerMethodField()
 
     class Meta:
         model = CustomerVehicle
         fields = '__all__'
+
+    def get_stats(self, obj):
+        stats = self.context.get('vehicle_stats')
+        if stats is None:
+            return None
+        return stats.get((obj.vehicle_number or '').upper(), EMPTY_SALE_STATS)
 
 
 # --- 2c. CUSTOMER ---
@@ -42,13 +56,26 @@ class CustomerSerializer(serializers.ModelSerializer):
     vehicles = CustomerVehicleSerializer(many=True, read_only=True)
     total_sales = serializers.SerializerMethodField()
     display_name = serializers.ReadOnlyField()
+    # Completed-sale stats (visits, spent, owed, first/last visit), filled in
+    # by get_customers from one grouped query; null where it isn't.
+    stats = serializers.SerializerMethodField()
 
     class Meta:
         model = Customer
-        fields = ['id', 'name_prefix', 'name', 'display_name', 'phone', 'email', 'address', 'created_at', 'updated_at', 'vehicles', 'total_sales']
+        fields = ['id', 'name_prefix', 'name', 'display_name', 'phone', 'email', 'address', 'created_at', 'updated_at', 'vehicles', 'total_sales', 'stats']
+
+    def _stats(self, obj):
+        stats = self.context.get('customer_stats')
+        return None if stats is None else stats.get(obj.pk, EMPTY_SALE_STATS)
 
     def get_total_sales(self, obj):
+        stats = self._stats(obj)
+        if stats is not None:
+            return stats['visits']
         return obj.sales.filter(status='COMPLETED').count()
+
+    def get_stats(self, obj):
+        return self._stats(obj)
 
 # --- 3. PART ---
 class BlankableDecimalField(serializers.DecimalField):

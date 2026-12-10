@@ -1,8 +1,9 @@
 import React from "react";
 import logo from "../assets/logo.png";
+import { shopNowLocal } from "../services/clock";
 
 const Footer = () => {
-  const currentYear = new Date().getFullYear();
+  const currentYear = shopNowLocal().getFullYear();
 
   return (
     <footer className="py-8 px-6 bg-transparent">

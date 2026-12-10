@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import logoImg from "../assets/logo.png";
 import { logoutUser } from "../services/api";
+import { shopNowLocal } from "../services/clock";
 
 // Everyday pages get their own tab.
 const NAV_ITEMS = [
@@ -65,7 +66,7 @@ const Navbar = () => {
   const [isOpen, setIsOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef(null);
-  const [now, setNow] = useState(new Date());
+  const [now, setNow] = useState(shopNowLocal);
 
   const moreActive = MORE_ITEMS.some((item) => isActivePath(location.pathname, item.path));
 
@@ -92,7 +93,7 @@ const Navbar = () => {
 
   // The clock only shows minutes, so tick every 30s rather than every second.
   useEffect(() => {
-    const t = setInterval(() => setNow(new Date()), 30000);
+    const t = setInterval(() => setNow(shopNowLocal()), 30000);
     return () => clearInterval(t);
   }, []);
 

@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { loginUser } from "../services/api";
 import { Loader2, Eye, EyeOff, ArrowRight, Github } from "lucide-react";
 import logo from "../assets/logo.png";
+import { shopNowLocal } from "../services/clock";
 
 // The faint technical grid behind everything, plus the reference's full-height
 // column rules. Purely decorative, so it never intercepts clicks.
@@ -282,7 +283,7 @@ const LoginPage = () => {
           </div>
 
           <p className="text-[11px] text-slate-600">
-            © {new Date().getFullYear()} NSS Auto Engineers
+            © {shopNowLocal().getFullYear()} NSS Auto Engineers
           </p>
 
           {/* Renders as a link once GITHUB_URL is filled in above, and as plain

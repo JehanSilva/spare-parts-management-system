@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from "react";
+import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import {
   fetchCustomers,
@@ -31,11 +31,19 @@ import {
   History,
   Wrench,
   StickyNote,
+  ArrowUpRight,
+  ArrowUpDown,
+  Fuel,
+  Wallet,
+  AlertCircle,
+  Trophy,
 } from "lucide-react";
 import AlertComponent from "../components/AlertComponent";
 import ConfirmModal from "../components/ConfirmModal";
 import AvatarBadge from "../components/AvatarBadge";
+import TruncatedChip from "../components/TruncatedChip";
 import { caseOnChange, titleCaseName } from "../components/titleCase";
+import { FUEL_TONE, FilterChips, Plate, StatCell, SummaryTile, agoText, amount, daysAgo, shortDate, statsOf } from "../components/RecordStats";
 
 const formatLKR = (amount) =>
   new Intl.NumberFormat("en-LK", { style: "currency", currency: "LKR", minimumFractionDigits: 0, maximumFractionDigits: 0 }).format(amount);
@@ -326,7 +334,7 @@ const CustomerHistoryModal = ({ customer, onClose }) => {
                     <div key={item.id} className="flex items-center justify-between text-xs">
                       <span className="text-gray-700 flex items-center gap-1.5 min-w-0">
                         {item.item_type === "LABOR" && <Wrench size={10} className="text-gray-400 shrink-0" />}
-                        <span className="truncate">{item.part_name}</span>
+                        <TruncatedChip text={item.part_name} className="min-w-0" />
                         <span className="text-gray-400 shrink-0">x{item.quantity}</span>
                       </span>
                       <span className="font-semibold text-gray-800 shrink-0">{formatLKR(item.total_price)}</span>
@@ -342,20 +350,87 @@ const CustomerHistoryModal = ({ customer, onClose }) => {
   );
 };
 
-const CustomerCard = ({ customer, onEdit, onDelete, onHistory, onRefresh, autoExpand }) => {
+const VEHICLES_SHOWN = 3;
+
+const VehicleTile = ({ v, highlight, onEdit, onRemove, onOpen }) => {
+  const s = statsOf(v);
+  const title = [v.make, v.model].filter(Boolean).join(" ");
+  return (
+    <div className={`rounded-xl border bg-white p-3 transition-colors ${highlight ? "border-red-300 ring-2 ring-red-100" : "border-gray-200"}`}>
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <Plate number={v.vehicle_number} highlight={highlight} />
+          <p className="mt-1.5 text-sm font-bold text-gray-800 flex items-baseline min-w-0">
+            {title ? <TruncatedChip text={title} className="min-w-0" /> : <span className="text-gray-400 font-medium">Make / model not set</span>}
+            {v.year && <span className="ml-1.5 font-semibold text-gray-500 shrink-0">{v.year}</span>}
+          </p>
+        </div>
+        <div className="flex items-center shrink-0 -mr-1">
+          <button onClick={onOpen} title="Open in Vehicles" className="p-1.5 rounded-lg text-gray-300 hover:text-gray-800 hover:bg-gray-100">
+            <ArrowUpRight size={14} />
+          </button>
+          <button onClick={onEdit} title="Edit vehicle" className="p-1.5 rounded-lg text-gray-300 hover:text-blue-600 hover:bg-blue-50">
+            <Pencil size={13} />
+          </button>
+          <button onClick={onRemove} title="Remove vehicle" className="p-1.5 rounded-lg text-gray-300 hover:text-red-600 hover:bg-red-50">
+            <X size={14} />
+          </button>
+        </div>
+      </div>
+
+      {(v.fuel_type || v.color || v.current_mileage || v.chassis_number) && (
+        <div className="flex flex-wrap gap-1.5 mt-2">
+          {v.fuel_type && (
+            <span className={`inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md ${FUEL_TONE[v.fuel_type] || "bg-gray-100 text-gray-700"}`}>
+              <Fuel size={11} /> {v.fuel_type}
+            </span>
+          )}
+          {v.color && (
+            <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md bg-gray-100 text-gray-700">
+              <Palette size={11} className="text-gray-400" /> {v.color}
+            </span>
+          )}
+          {v.current_mileage != null && (
+            <span
+              className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md bg-gray-100 text-gray-700"
+              title={v.mileage_updated_at ? `Read ${shortDate(v.mileage_updated_at)}` : undefined}
+            >
+              <Gauge size={11} className="text-gray-400" /> {Number(v.current_mileage).toLocaleString()} km
+              {v.mileage_updated_at && <span className="text-gray-400 font-medium">· {agoText(v.mileage_updated_at)}</span>}
+            </span>
+          )}
+          {v.chassis_number && (
+            <span className="inline-flex items-center gap-1 text-[11px] font-mono px-2 py-0.5 rounded-md bg-gray-50 text-gray-500" title="Chassis number">
+              {v.chassis_number}
+            </span>
+          )}
+        </div>
+      )}
+
+      <div className="mt-2 pt-2 border-t border-dashed border-gray-100 flex items-center justify-between gap-2 text-[11px]">
+        {s.visits > 0 ? (
+          <>
+            <span className="text-gray-500">
+              <span className="font-bold text-gray-800">{s.visits}</span> visit{s.visits === 1 ? "" : "s"} ·{" "}
+              <span className="font-bold text-gray-800">{formatLKR(amount(s.spent))}</span>
+            </span>
+            <span className="text-gray-400 whitespace-nowrap">Last {agoText(s.last_visit)}</span>
+          </>
+        ) : (
+          <span className="text-gray-400">No jobs on this vehicle yet</span>
+        )}
+      </div>
+      {v.notes && <TruncatedChip text={v.notes} className="block mt-1.5 text-[11px] text-gray-500 italic" />}
+    </div>
+  );
+};
+
+const CustomerCard = ({ customer, onEdit, onDelete, onHistory, onRefresh, searchTerm }) => {
   const navigate = useNavigate();
-  const [expanded, setExpanded] = useState(!!autoExpand);
+  const [showAll, setShowAll] = useState(false);
   const [showAddVehicle, setShowAddVehicle] = useState(false);
   const [editVehicle, setEditVehicle] = useState(null);
   const [vehicleToDelete, setVehicleToDelete] = useState(null);
-  
-  const pressTimer = useRef(null);
-  const isLongPress = useRef(false);
-
-  // Auto-expand when a vehicle-number search targets this customer
-  useEffect(() => {
-    if (autoExpand) setExpanded(true);
-  }, [autoExpand]);
 
   const handleDeleteVehicle = async () => {
     if (!vehicleToDelete) return;
@@ -363,20 +438,18 @@ const CustomerCard = ({ customer, onEdit, onDelete, onHistory, onRefresh, autoEx
     setVehicleToDelete(null);
   };
 
-  const startVehiclePress = (vehicle) => {
-    isLongPress.current = false;
-    pressTimer.current = setTimeout(() => {
-      navigate('/vehicles', { state: { search: vehicle.vehicle_number } });
-      isLongPress.current = true;
-    }, 500);
-  };
-
-  const endVehiclePress = () => {
-    if (pressTimer.current) {
-      clearTimeout(pressTimer.current);
-      pressTimer.current = null;
-    }
-  };
+  const s = statsOf(customer);
+  const owed = amount(s.owed);
+  const term = searchTerm.trim().toLowerCase();
+  const vehicles = [...(customer.vehicles || [])].sort((a, b) => {
+    // A searched plate first, then the most recently serviced.
+    const am = term && a.vehicle_number?.toLowerCase().includes(term) ? 1 : 0;
+    const bm = term && b.vehicle_number?.toLowerCase().includes(term) ? 1 : 0;
+    if (am !== bm) return bm - am;
+    return new Date(b.stats?.last_visit || 0) - new Date(a.stats?.last_visit || 0);
+  });
+  const shown = showAll ? vehicles : vehicles.slice(0, VEHICLES_SHOWN);
+  const lastDays = daysAgo(s.last_visit);
 
   return (
     <>
@@ -384,183 +457,121 @@ const CustomerCard = ({ customer, onEdit, onDelete, onHistory, onRefresh, autoEx
       {editVehicle && <VehicleModal vehicle={editVehicle} onClose={() => setEditVehicle(null)} onSaved={onRefresh} />}
       <ConfirmModal isOpen={!!vehicleToDelete} title="Remove Vehicle?" message={`Remove ${vehicleToDelete?.vehicle_number} from ${customerDisplayName(customer)}?`} onConfirm={handleDeleteVehicle} onCancel={() => setVehicleToDelete(null)} />
 
-      <div className="bg-white rounded-2xl border border-gray-100 shadow-sm hover:shadow-xl transition-shadow duration-300 overflow-hidden">
-        <div className="p-5">
-          {/* Header: avatar + actions */}
-          <div className="flex items-start justify-between gap-3">
-            <AvatarBadge name={customer.name} />
-
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                onClick={() => onHistory(customer)}
-                title="Purchase history"
-                className="p-1.5 text-gray-400 hover:text-amber-600 hover:bg-amber-50 rounded-full transition-colors"
-              >
-                <History size={14} />
-              </button>
-              <button
-                onClick={() => onEdit(customer)}
-                className="flex items-center gap-1.5 text-xs font-semibold text-gray-600 bg-gray-100 hover:bg-gray-200 px-3 py-1.5 rounded-full transition-colors"
-                title="Edit customer"
-              >
-                Edit <Pencil size={12} />
-              </button>
-              <button
-                onClick={() => onDelete(customer)}
-                title="Delete customer"
-                className="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-full transition-colors"
-              >
-                <Trash2 size={14} />
-              </button>
+      <div className={`bg-white rounded-2xl border shadow-sm hover:shadow-lg transition-shadow overflow-hidden flex flex-col ${owed > 0 ? "border-red-200" : "border-gray-100"}`}>
+        {/* Identity */}
+        <div className="p-4 sm:p-5 flex items-start gap-3">
+          <AvatarBadge name={customer.name} />
+          <div className="flex-1 min-w-0">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <TruncatedChip text={customerDisplayName(customer)} className="block text-lg font-bold text-gray-900 leading-snug" />
+                <p className="text-[11px] text-gray-400 font-medium">
+                  {s.first_visit ? `Customer since ${shortDate(s.first_visit)}` : `Added ${shortDate(customer.created_at)}`}
+                  {lastDays !== null && lastDays > 180 && <span className="ml-1.5 text-amber-600 font-semibold">· Not seen for {agoText(s.last_visit).replace(" ago", "")}</span>}
+                </p>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <button onClick={() => onHistory(customer)} title="Purchase history" className="p-1.5 text-gray-400 hover:text-amber-600 hover:bg-amber-50 rounded-full transition-colors">
+                  <History size={15} />
+                </button>
+                <button onClick={() => onEdit(customer)} title="Edit customer" className="p-1.5 text-gray-400 hover:text-gray-800 hover:bg-gray-100 rounded-full transition-colors">
+                  <Pencil size={14} />
+                </button>
+                <button onClick={() => onDelete(customer)} title="Delete customer" className="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-full transition-colors">
+                  <Trash2 size={14} />
+                </button>
+              </div>
             </div>
-          </div>
 
-          {/* Identity */}
-          <p className="text-xs text-gray-400 font-medium mt-4">
-            {customer.total_sales > 0
-              ? `${customer.total_sales} sale${customer.total_sales > 1 ? "s" : ""}`
-              : "No sales yet"}
-            {customer.vehicles?.length > 0 &&
-              ` · ${customer.vehicles.length} vehicle${customer.vehicles.length > 1 ? "s" : ""}`}
-          </p>
-          <h3 className="text-lg font-bold text-gray-900 leading-snug mt-0.5 truncate">
-            {customerDisplayName(customer)}
-          </h3>
-
-          {/* Chips */}
-          <div className="flex flex-wrap gap-2 mt-3">
-            {customer.phone && (
-              <a
-                href={`tel:${customer.phone}`}
-                className="inline-flex items-center gap-1.5 bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-medium px-2.5 py-1 rounded-lg transition-colors"
-              >
-                <Phone size={12} className="shrink-0 text-gray-400" /> {customer.phone}
-              </a>
-            )}
-            {customer.email && (
-              <a
-                href={`mailto:${customer.email}`}
-                title={customer.email}
-                className="inline-flex items-center gap-1.5 max-w-full bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-medium px-2.5 py-1 rounded-lg transition-colors"
-              >
-                <Mail size={12} className="shrink-0 text-gray-400" />
-                <span className="truncate">{customer.email}</span>
-              </a>
-            )}
-            {customer.address && (
-              <span
-                title={customer.address}
-                className="inline-flex items-center gap-1.5 max-w-full bg-gray-100 text-gray-700 text-xs font-medium px-2.5 py-1 rounded-lg"
-              >
-                <MapPin size={12} className="shrink-0 text-gray-400" />
-                <span className="truncate">{customer.address}</span>
-              </span>
-            )}
-          </div>
-
-          {/* Footer: vehicles count + expand action */}
-          <div className="border-t border-gray-100 mt-4 pt-4 flex items-end justify-between gap-3">
-            <div className="min-w-0">
-              <p className="text-lg font-bold text-gray-900 leading-none">
-                {customer.vehicles?.length || 0}
-              </p>
-              <p className="text-[11px] text-gray-400 mt-1">
-                Registered vehicle{customer.vehicles?.length === 1 ? "" : "s"}
-              </p>
+            <div className="flex flex-wrap gap-1.5 mt-2">
+              {customer.phone && (
+                <a href={`tel:${customer.phone}`} className="inline-flex items-center gap-1.5 bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-medium px-2.5 py-1 rounded-lg transition-colors">
+                  <Phone size={12} className="shrink-0 text-gray-400" /> {customer.phone}
+                </a>
+              )}
+              {customer.email && (
+                <a href={`mailto:${customer.email}`} title={customer.email} className="inline-flex items-center gap-1.5 max-w-full bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-medium px-2.5 py-1 rounded-lg transition-colors">
+                  <Mail size={12} className="shrink-0 text-gray-400" /> <TruncatedChip text={customer.email} />
+                </a>
+              )}
+              {customer.address && (
+                <span title={customer.address} className="inline-flex items-center gap-1.5 max-w-full bg-gray-100 text-gray-700 text-xs font-medium px-2.5 py-1 rounded-lg">
+                  <MapPin size={12} className="shrink-0 text-gray-400" /> <TruncatedChip text={customer.address} />
+                </span>
+              )}
+              {!customer.phone && !customer.email && !customer.address && (
+                <span className="text-xs text-gray-400 italic">No contact details</span>
+              )}
             </div>
-            <button
-              onClick={() => setExpanded(p => !p)}
-              className="flex items-center gap-1.5 bg-gray-900 hover:bg-black text-white text-xs font-bold px-4 py-2.5 rounded-full transition-colors shrink-0"
-            >
-              <Car size={13} /> {expanded ? "Hide" : "Vehicles"}
-              {expanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-            </button>
           </div>
         </div>
 
-        {expanded && (
-          <div className="border-t border-gray-100 px-5 pb-4 pt-3 bg-gray-50/60">
-            <div className="flex items-center justify-between mb-3">
-              <span className="text-[11px] font-bold text-gray-400 uppercase tracking-wider">Registered Vehicles</span>
-              <button onClick={() => setShowAddVehicle(true)} className="flex items-center gap-1.5 text-xs font-semibold text-gray-600 bg-gray-100 hover:bg-gray-200 px-3 py-1.5 rounded-full transition-colors">
-                <Plus size={13} /> Add vehicle
-              </button>
-            </div>
-            {customer.vehicles?.length === 0 ? (
-              <p className="text-xs text-gray-400 text-center py-3">No vehicles registered yet.</p>
-            ) : (
-              <div className="space-y-2.5">
-                {customer.vehicles.map(v => (
-                  <div key={v.id} className="bg-white rounded-xl border border-gray-200 overflow-hidden">
-                    {/* Vehicle Header */}
-                    <div 
-                      className="flex items-center justify-between px-3 py-2.5 cursor-pointer active:bg-gray-50 transition-colors"
-                      onPointerDown={() => startVehiclePress(v)}
-                      onPointerUp={endVehiclePress}
-                      onPointerLeave={endVehiclePress}
-                      onClick={(e) => {
-                        if (isLongPress.current) {
-                          e.preventDefault();
-                          e.stopPropagation();
-                        }
-                      }}
-                    >
-                      <div className="flex items-center gap-3">
-                        <AvatarBadge name={v.vehicle_number} icon={Car} iconSize={14} size="w-8 h-8" />
-                        <div>
-                          <p className="font-bold text-sm text-gray-800 tracking-wide">{v.vehicle_number}</p>
-                          {(v.make || v.model || v.year) && (
-                            <p className="text-[11px] text-gray-500 font-medium">
-                              {[v.make, v.model, v.year].filter(Boolean).join(" ")}
-                            </p>
-                          )}
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-1">
-                        <button
-                          onClick={() => setEditVehicle(v)}
-                          className="p-1.5 rounded-lg hover:bg-blue-50 text-gray-300 hover:text-blue-500 transition-colors"
-                          title="Edit vehicle"
-                        >
-                          <Pencil size={13} />
-                        </button>
-                        <button
-                          onClick={() => setVehicleToDelete(v)}
-                          className="p-1.5 rounded-lg hover:bg-red-50 text-gray-300 hover:text-red-500 transition-colors"
-                          title="Remove vehicle"
-                        >
-                          <X size={14} />
-                        </button>
-                      </div>
-                    </div>
-                    {/* Vehicle Detail Tags */}
-                    {(v.color || v.current_mileage || v.notes) && (
-                      <div className="flex flex-wrap gap-2 px-3 pb-2.5 pt-0">
-                        {v.color && (
-                          <span className="inline-flex items-center gap-1.5 bg-gray-100 text-gray-700 text-xs font-medium px-2.5 py-1 rounded-lg">
-                            <Palette size={12} className="shrink-0 text-gray-400" /> {v.color}
-                          </span>
-                        )}
-                        {v.current_mileage && (
-                          <span className="inline-flex items-center gap-1.5 bg-gray-100 text-gray-700 text-xs font-medium px-2.5 py-1 rounded-lg">
-                            <Gauge size={12} className="shrink-0 text-gray-400" /> {v.current_mileage.toLocaleString()} km
-                          </span>
-                        )}
-                        {v.notes && (
-                          <span className="text-[11px] text-gray-400 italic truncate max-w-full">{v.notes}</span>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
+        {/* Stats strip */}
+        <div className="grid grid-cols-4 divide-x divide-gray-100 border-y border-gray-100 bg-gray-50/60">
+          <StatCell label="Visits" value={s.visits} />
+          <StatCell label="Spent" value={formatLKR(amount(s.spent))} sub={s.visits ? `avg ${formatLKR(amount(s.spent) / s.visits)}` : null} />
+          <StatCell label="Last visit" value={agoText(s.last_visit)} sub={s.last_visit ? shortDate(s.last_visit) : null} />
+          <StatCell
+            label="Owes"
+            value={owed > 0 ? formatLKR(owed) : "Nothing"}
+            tone={owed > 0 ? "text-red-700" : "text-emerald-700"}
+          />
+        </div>
+
+        {/* Vehicles */}
+        <div className="p-4 sm:p-5 flex-1 bg-white">
+          <div className="flex items-center justify-between mb-2.5">
+            <span className="text-[11px] font-bold text-gray-400 uppercase tracking-wider flex items-center gap-1.5">
+              <Car size={13} /> Vehicles · {vehicles.length}
+            </span>
+            <button onClick={() => setShowAddVehicle(true)} className="flex items-center gap-1 text-xs font-semibold text-gray-600 bg-gray-100 hover:bg-gray-200 px-2.5 py-1 rounded-full transition-colors">
+              <Plus size={13} /> Add vehicle
+            </button>
           </div>
-        )}
+          {vehicles.length === 0 ? (
+            <button
+              onClick={() => setShowAddVehicle(true)}
+              className="w-full text-xs text-gray-400 text-center py-4 border border-dashed border-gray-200 rounded-xl hover:border-gray-300 hover:text-gray-600"
+            >
+              No vehicles registered yet — add one
+            </button>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {shown.map((v) => (
+                <VehicleTile
+                  key={v.id}
+                  v={v}
+                  highlight={!!term && v.vehicle_number?.toLowerCase().includes(term)}
+                  onEdit={() => setEditVehicle(v)}
+                  onRemove={() => setVehicleToDelete(v)}
+                  onOpen={() => navigate("/vehicles", { state: { search: v.vehicle_number } })}
+                />
+              ))}
+            </div>
+          )}
+          {vehicles.length > VEHICLES_SHOWN && (
+            <button onClick={() => setShowAll((p) => !p)} className="mt-2.5 w-full flex items-center justify-center gap-1 text-xs font-bold text-gray-500 hover:text-gray-800">
+              {showAll ? <>Show fewer <ChevronUp size={13} /></> : <>Show all {vehicles.length} vehicles <ChevronDown size={13} /></>}
+            </button>
+          )}
+        </div>
       </div>
     </>
   );
 };
+
+const SORTS = [
+  { id: "recent", label: "Last visit", fn: (a, b) => new Date(statsOf(b).last_visit || 0) - new Date(statsOf(a).last_visit || 0) },
+  { id: "spent", label: "Top spenders", fn: (a, b) => amount(statsOf(b).spent) - amount(statsOf(a).spent) },
+  { id: "visits", label: "Most visits", fn: (a, b) => statsOf(b).visits - statsOf(a).visits },
+  { id: "name", label: "Name A–Z", fn: (a, b) => (a.name || "").localeCompare(b.name || "") },
+];
+const FILTERS = [
+  { id: "all", label: "All", test: () => true },
+  { id: "owes", label: "Owes money", test: (c) => amount(statsOf(c).owed) > 0 },
+  { id: "noVehicle", label: "No vehicle", test: (c) => !c.vehicles?.length },
+  { id: "inactive", label: "Not seen 6+ months", test: (c) => statsOf(c).visits > 0 && daysAgo(statsOf(c).last_visit) > 180 },
+];
 
 const CustomerPage = () => {
   // Arriving from elsewhere (the POS "View Customer Details" button) with a
@@ -570,6 +581,8 @@ const CustomerPage = () => {
   const [customers, setCustomers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState(location.state?.search || "");
+  const [sortId, setSortId] = useState("recent");
+  const [filterId, setFilterId] = useState("all");
   const [alertInfo, setAlertInfo] = useState({ type: "", message: "" });
   const [showAddModal, setShowAddModal] = useState(false);
   const [editCustomer, setEditCustomer] = useState(null);
@@ -605,6 +618,23 @@ const CustomerPage = () => {
     setDeleteTarget(null);
   };
 
+  const summary = useMemo(() => {
+    const vehicleCount = customers.reduce((a, c) => a + (c.vehicles?.length || 0), 0);
+    const spent = customers.reduce((a, c) => a + amount(statsOf(c).spent), 0);
+    const owing = customers.filter((c) => amount(statsOf(c).owed) > 0);
+    const owed = owing.reduce((a, c) => a + amount(statsOf(c).owed), 0);
+    const active = customers.filter((c) => {
+      const d = daysAgo(statsOf(c).last_visit);
+      return d !== null && d <= 90;
+    }).length;
+    const top = customers.reduce((best, c) => (amount(statsOf(c).spent) > amount(statsOf(best)?.spent) ? c : best), null);
+    return { vehicleCount, spent, owing: owing.length, owed, active, top };
+  }, [customers]);
+
+  const sort = SORTS.find((x) => x.id === sortId) || SORTS[0];
+  const filter = FILTERS.find((x) => x.id === filterId) || FILTERS[0];
+  const visible = useMemo(() => customers.filter(filter.test).sort(sort.fn), [customers, filter, sort]);
+
   return (
     <div className="min-h-screen bg-gray-50 p-4 md:p-6">
       {alertInfo.message && <AlertComponent type={alertInfo.type} message={alertInfo.message} onClose={() => setAlertInfo({ type: "", message: "" })} />}
@@ -619,61 +649,81 @@ const CustomerPage = () => {
             <div className="p-2 bg-red-50 rounded-xl"><User size={22} className="text-red-600" /></div>
             Customers
           </h1>
-          <p className="text-sm text-gray-500 mt-1 ml-1">Manage customer records and their registered vehicles</p>
+          <p className="text-sm text-gray-500 mt-1 ml-1">Customer records, their vehicles and what they've spent</p>
         </div>
         <button id="add-customer-btn" onClick={() => setShowAddModal(true)} className="flex items-center gap-2 bg-gray-900 text-white px-5 py-2.5 rounded-xl font-bold text-sm hover:bg-gray-800 active:scale-95 transition-all shadow-md">
           <Plus size={16} /> Add Customer
         </button>
       </div>
 
-      <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 mb-6">
-        <div className="bg-white rounded-2xl border border-gray-200 p-4 shadow-sm">
-          <p className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-1">Total Customers</p>
-          <p className="text-3xl font-extrabold text-gray-900">{customers.length}</p>
-        </div>
-        <div className="bg-white rounded-2xl border border-gray-200 p-4 shadow-sm">
-          <p className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-1">Registered Vehicles</p>
-          <p className="text-3xl font-extrabold text-gray-900">{customers.reduce((a, c) => a + (c.vehicles?.length || 0), 0)}</p>
-        </div>
-        <div className="bg-white rounded-2xl border border-gray-200 p-4 shadow-sm col-span-2 sm:col-span-1">
-          <p className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-1">With Vehicles</p>
-          <p className="text-3xl font-extrabold text-gray-900">{customers.filter(c => c.vehicles?.length > 0).length}</p>
-        </div>
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 mb-6">
+        <SummaryTile icon={User} label="Customers" value={customers.length} sub={`${summary.active} visited in the last 90 days`} tone="bg-red-50 text-red-600" />
+        <SummaryTile
+          icon={Car}
+          label="Vehicles"
+          value={summary.vehicleCount}
+          sub={`${customers.filter((c) => c.vehicles?.length).length} customers with a vehicle`}
+          tone="bg-blue-50 text-blue-600"
+        />
+        <SummaryTile icon={Wallet} label="Total spent" value={formatLKR(summary.spent)} sub="All completed sales" tone="bg-emerald-50 text-emerald-600" />
+        <SummaryTile
+          icon={AlertCircle}
+          label="Owed to you"
+          value={formatLKR(summary.owed)}
+          sub={summary.owing ? `${summary.owing} customer${summary.owing === 1 ? "" : "s"} · tap to show` : "Nobody owes anything"}
+          tone="bg-amber-50 text-amber-600"
+          onClick={summary.owing ? () => setFilterId(filterId === "owes" ? "all" : "owes") : undefined}
+          active={filterId === "owes"}
+        />
+        <SummaryTile
+          icon={Trophy}
+          label="Top customer"
+          value={summary.top && amount(statsOf(summary.top).spent) > 0 ? customerDisplayName(summary.top) : "—"}
+          sub={summary.top && amount(statsOf(summary.top).spent) > 0 ? formatLKR(amount(statsOf(summary.top).spent)) : "No sales yet"}
+          tone="bg-purple-50 text-purple-600"
+        />
       </div>
 
-      <div className="relative mb-5">
-        <Search className="absolute left-3.5 top-3 text-gray-400" size={18} />
-        <input id="customer-search" type="text" placeholder="Search by name, phone or vehicle number..." value={searchTerm} onChange={e => setSearchTerm(e.target.value)} className="w-full pl-10 pr-4 py-2.5 bg-white border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-red-500 shadow-sm" />
-
+      <div className="flex flex-col md:flex-row gap-3 mb-3">
+        <div className="relative flex-1">
+          <Search className="absolute left-3.5 top-3 text-gray-400" size={18} />
+          <input id="customer-search" type="text" placeholder="Search by name, phone or vehicle number..." value={searchTerm} onChange={e => setSearchTerm(e.target.value)} className="w-full pl-10 pr-4 py-2.5 bg-white border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-red-500 shadow-sm" />
+        </div>
+        <label className="flex items-center gap-2 bg-white border border-gray-200 rounded-xl px-3 shadow-sm text-sm">
+          <ArrowUpDown size={15} className="text-gray-400" />
+          <span className="text-gray-500 whitespace-nowrap">Sort</span>
+          <select value={sortId} onChange={(e) => setSortId(e.target.value)} className="py-2.5 bg-transparent font-semibold text-gray-800 outline-none">
+            {SORTS.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}
+          </select>
+        </label>
+      </div>
+      <div className="mb-5">
+        <FilterChips filters={FILTERS} items={customers} value={filterId} onChange={setFilterId} />
       </div>
 
-      {loading ? (
-        <div className="space-y-4">{Array.from({ length: 4 }).map((_, i) => <div key={i} className="bg-white rounded-2xl border border-gray-200 p-5 animate-pulse h-20" />)}</div>
-      ) : customers.length === 0 ? (
+      {loading && customers.length === 0 ? (
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">{Array.from({ length: 4 }).map((_, i) => <div key={i} className="bg-white rounded-2xl border border-gray-200 p-5 animate-pulse h-56" />)}</div>
+      ) : visible.length === 0 ? (
         <div className="text-center py-20 text-gray-400">
           <div className="w-20 h-20 bg-gray-100 rounded-full flex items-center justify-center mx-auto mb-4"><User size={32} className="opacity-40" /></div>
           <p className="text-lg font-semibold text-gray-500">No customers found</p>
-          <p className="text-sm mt-1">Add your first customer using the button above</p>
+          <p className="text-sm mt-1">
+            {customers.length ? "Nobody matches this filter." : "Add your first customer using the button above"}
+          </p>
         </div>
       ) : (
-        <div className="space-y-4">
-          {customers.map(c => {
-            // Auto-expand this card if the search term matches one of its vehicle numbers
-            const term = searchTerm.trim().toLowerCase();
-            const autoExpand = term.length > 0 &&
-              c.vehicles?.some(v => v.vehicle_number?.toLowerCase().includes(term));
-            return (
-              <CustomerCard
-                key={c.id}
-                customer={c}
-                onEdit={setEditCustomer}
-                onDelete={setDeleteTarget}
-                onHistory={setHistoryCustomer}
-                onRefresh={load}
-                autoExpand={autoExpand}
-              />
-            );
-          })}
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start">
+          {visible.map((c) => (
+            <CustomerCard
+              key={c.id}
+              customer={c}
+              onEdit={setEditCustomer}
+              onDelete={setDeleteTarget}
+              onHistory={setHistoryCustomer}
+              onRefresh={load}
+              searchTerm={searchTerm}
+            />
+          ))}
         </div>
       )}
     </div>

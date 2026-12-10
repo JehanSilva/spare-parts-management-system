@@ -30,6 +30,7 @@ import {
   ChevronLeft,
   ChevronRight,
 } from "lucide-react";
+import { shopToday } from "../services/clock";
 
 // --- date range helpers (all in local "YYYY-MM-DD" / "YYYY-MM") ---
 const isoDay = (d) =>
@@ -81,7 +82,7 @@ const EditSaleModal = ({ isOpen, sale, onClose, onSave }) => {
 
   if (!isOpen) return null;
 
-  const todayISO = new Date().toLocaleDateString("en-CA");
+  const todayISO = shopToday();
   // Only send the date when it actually changed: an unchanged field would
   // otherwise re-stamp the sale's time of day on every save.
   const dateChanged = sale && saleDate && saleDate !== toDateInput(sale.created_at);
@@ -486,10 +487,12 @@ const SalesHistoryPage = () => {
       // through to "N/A"/"Unknown" — the serializer already aliases
       // part_name to the repair description for them.
       const isLabor = item.item_type === "LABOR";
+      // Outside parts were bought in for the job — no catalogue part number.
+      const isOutside = item.item_type === "OUTSIDE";
 
       return {
         ...item,
-        part_number: originalPart ? originalPart.part_number : isLabor ? "" : "N/A",
+        part_number: originalPart ? originalPart.part_number : isLabor || isOutside ? "" : "N/A",
         part_name:
           item.part_name ||
           (originalPart ? originalPart.name : isLabor ? "Repair / Labour" : "Unknown"),
@@ -658,7 +661,7 @@ const SalesHistoryPage = () => {
   });
 
   // --- date range controls ---
-  const todayISO = isoDay(new Date());
+  const todayISO = shopToday();
   const thisMonth = todayISO.slice(0, 7);
   // The month the range covers exactly, if it does (drives the month picker).
   const activeMonth =

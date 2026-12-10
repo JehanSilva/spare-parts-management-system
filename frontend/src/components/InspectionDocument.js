@@ -18,6 +18,7 @@ import {
   isSectionExcluded,
   ratingTone,
 } from "./inspectionSchema";
+import { shopTime, shopToday } from "../services/clock";
 
 // --- API <-> editor mapping --------------------------------------------------
 // The editor works in camelCase; the API is snake_case. Both the editor and the
@@ -117,8 +118,8 @@ export const fromInspectionRecord = (record) => ({
 
 export const blankInspection = () => ({
   inspectorName: "",
-  date: new Date().toISOString().slice(0, 10),
-  time: new Date().toTimeString().slice(0, 5),
+  date: shopToday(),
+  time: shopTime(),
   customerName: "",
   vehicleNumber: "",
   chassisNumber: "",

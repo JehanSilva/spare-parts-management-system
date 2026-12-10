@@ -215,11 +215,14 @@ class SaleItem(models.Model):
     ITEM_TYPE_CHOICES = [
         ('PART', 'Part'),
         ('LABOR', 'Labor'),
+        # Bought in for one job and sold straight on — never stocked, so no
+        # `part`. Counts as parts revenue/profit; cost is in unit_cost.
+        ('OUTSIDE', 'Outside part'),
     ]
     sale = models.ForeignKey(Sale, on_delete=models.CASCADE, related_name='items')
     part = models.ForeignKey(Part, on_delete=models.PROTECT, null=True, blank=True)
     item_type = models.CharField(max_length=10, choices=ITEM_TYPE_CHOICES, default='PART')
-    description = models.CharField(max_length=255, blank=True, help_text="Used for LABOR items, e.g. 'Brake pad replacement'")
+    description = models.CharField(max_length=255, blank=True, help_text="Used for LABOR and OUTSIDE items, e.g. 'Brake pad replacement'")
     quantity = models.PositiveIntegerField(default=1)
 
     # SNAPSHOT: The standard price at the moment of sale
@@ -453,6 +456,10 @@ class ActiveCart(models.Model):
     # written at checkout.
     partial_amount_paid = models.CharField(max_length=20, blank=True, default='')
     credit_note = models.TextField(blank=True, default='')
+    # Set when the cart came from "Reverse & Redo": the id of the sale that was
+    # reversed. Completing the cart re-creates the sale under that same id, so
+    # its invoice number (the id's first 8 characters) doesn't change.
+    original_sale_id = models.UUIDField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -543,6 +550,9 @@ class Attendance(models.Model):
     check_in_time = models.TimeField(null=True, blank=True)
     check_out_time = models.TimeField(null=True, blank=True)
     notes = models.TextField(blank=True, null=True)
+    # When leave was booked ahead of time (asked for before the day). Empty for
+    # marks made on or after the day, and cleared if the day becomes PRESENT.
+    booked_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         unique_together = ('employee', 'date')

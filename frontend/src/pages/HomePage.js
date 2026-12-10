@@ -24,6 +24,7 @@ import {
   Minimize2,
   Maximize2,
 } from "lucide-react";
+import { shopNowLocal } from "../services/clock";
 
 // --- Upcoming cheques (today + the next 7 days) ---
 const isoDay = (d) =>
@@ -78,7 +79,7 @@ const UpcomingCheques = () => {
 
   if (cheques === null) return null;
 
-  const now = new Date();
+  const now = shopNowLocal();
   const today = isoDay(now);
   const days = Array.from({ length: 7 }, (_, i) => isoDay(new Date(now.getFullYear(), now.getMonth(), now.getDate() + i + 1)));
   const live = cheques.filter((c) => c.status !== "CANCELLED");
@@ -90,8 +91,25 @@ const UpcomingCheques = () => {
   const weekTotal = sumOf(todays) + upcoming.reduce((n, d) => n + sumOf(d.items), 0);
   const laterCount = weekCount - todays.length;
 
+  // A cheque deposited on its date clears the next day, so yesterday's
+  // still-pending cheques are the money that must be in the account today.
+  // Cash payments and cheques already marked cleared need nothing.
+  const yesterday = isoDay(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1));
+  const clearing = live.filter(
+    (c) => String(c.cheque_date) === yesterday && c.method !== "CASH" && c.status === "PENDING"
+  );
+  const clearingTotal = sumOf(clearing);
+  // Split by account when the cheques are drawn on more than one.
+  const byAccount = Object.entries(
+    clearing.reduce((acc, c) => {
+      const key = c.bank || "Account not set";
+      acc[key] = (acc[key] || 0) + (parseFloat(c.amount) || 0);
+      return acc;
+    }, {})
+  );
+
   if (collapsed) {
-    const hasToday = todays.length > 0;
+    const hasToday = todays.length > 0 || clearing.length > 0;
     return (
       <button
         type="button"
@@ -111,6 +129,9 @@ const UpcomingCheques = () => {
               : "No cheques today"}
           </p>
           <p className="text-xs text-gray-500">
+            {clearing.length > 0 && (
+              <span className="font-bold text-amber-700">Need {lkr(clearingTotal)} in the account for yesterday's · </span>
+            )}
             {laterCount ? `${laterCount} more in the next 7 days` : "Nothing else this week"}
           </p>
         </div>
@@ -154,21 +175,59 @@ const UpcomingCheques = () => {
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)] gap-4">
-        {/* Today — highlighted */}
-        <div className={`h-fit rounded-2xl p-4 border-2 ${todays.length ? "border-red-600 bg-red-50/60" : "border-gray-200 bg-gray-50"}`}>
-          <div className="flex items-baseline justify-between gap-2">
-            <p className={`text-xs font-extrabold uppercase tracking-wider ${todays.length ? "text-red-700" : "text-gray-500"}`}>
-              Today · {dayName(today, { weekday: "short", day: "numeric", month: "short" })}
-            </p>
-            {todays.length > 0 && <span className="text-sm font-extrabold text-red-700">{lkr(sumOf(todays))}</span>}
-          </div>
-          {todays.length ? (
-            <div className="mt-1 divide-y divide-red-100">
-              {todays.map((c) => <ChequeLine key={c.id} c={c} strong />)}
+        <div className="h-fit space-y-4">
+          {/* Clearing today — yesterday's cheques */}
+          <div className={`rounded-2xl p-4 border-2 ${clearing.length ? "border-amber-500 bg-amber-50" : "border-gray-200 bg-gray-50"}`}>
+            <div className="flex items-baseline justify-between gap-2">
+              <p className={`text-xs font-extrabold uppercase tracking-wider ${clearing.length ? "text-amber-800" : "text-gray-500"}`}>
+                Clearing today · from {dayName(yesterday, { weekday: "short", day: "numeric", month: "short" })}
+              </p>
+              {clearing.length > 0 && <span className="text-sm font-extrabold text-amber-800">{lkr(clearingTotal)}</span>}
             </div>
-          ) : (
-            <p className="mt-3 text-sm text-gray-500">No cheques dated today.</p>
-          )}
+            {clearing.length ? (
+              <>
+                <p className="mt-1 text-sm text-amber-900">
+                  Keep at least <span className="font-extrabold">{lkr(clearingTotal)}</span> in the account today for
+                  yesterday's {clearing.length === 1 ? "cheque" : `${clearing.length} cheques`} to clear.
+                </p>
+                {byAccount.length > 1 && (
+                  <div className="mt-2 rounded-lg bg-white/70 border border-amber-200 px-3 py-1.5 text-xs">
+                    {byAccount.map(([bank, total]) => (
+                      <div key={bank} className="flex justify-between gap-3 py-0.5">
+                        <span className="text-gray-600 truncate">{bank}</span>
+                        <span className="font-bold text-gray-900 whitespace-nowrap">{lkr(total)}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <div className="mt-1 divide-y divide-amber-200">
+                  {clearing.map((c) => <ChequeLine key={c.id} c={c} strong />)}
+                </div>
+              </>
+            ) : (
+              <p className="mt-3 text-sm text-gray-500">No pending cheques from yesterday.</p>
+            )}
+          </div>
+
+          {/* Today — highlighted */}
+          <div className={`rounded-2xl p-4 border-2 ${todays.length ? "border-red-600 bg-red-50/60" : "border-gray-200 bg-gray-50"}`}>
+            <div className="flex items-baseline justify-between gap-2">
+              <p className={`text-xs font-extrabold uppercase tracking-wider ${todays.length ? "text-red-700" : "text-gray-500"}`}>
+                Today · {dayName(today, { weekday: "short", day: "numeric", month: "short" })}
+              </p>
+              {todays.length > 0 && <span className="text-sm font-extrabold text-red-700">{lkr(sumOf(todays))}</span>}
+            </div>
+            {todays.length ? (
+              <div className="mt-1 divide-y divide-red-100">
+                {todays.map((c) => <ChequeLine key={c.id} c={c} strong />)}
+              </div>
+            ) : (
+              <p className="mt-3 text-sm text-gray-500">No cheques dated today.</p>
+            )}
+            {todays.length > 0 && (
+              <p className="mt-2 text-xs text-red-700/80">Deposited today, these clear tomorrow.</p>
+            )}
+          </div>
         </div>
 
         {/* Coming days — dimmed */}

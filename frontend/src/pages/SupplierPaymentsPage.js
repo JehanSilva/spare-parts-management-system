@@ -51,6 +51,7 @@ import AlertComponent from "../components/AlertComponent";
 import ConfirmModal from "../components/ConfirmModal";
 import { apiErrorMessage } from "../components/apiErrorMessage";
 import SupplierSelect from "../components/forms/SupplierSelect";
+import { shopNowLocal } from "../services/clock";
 
 // --- helpers ---
 
@@ -62,7 +63,7 @@ const formatDate = (value) =>
     ? new Date(`${String(value).slice(0, 10)}T00:00:00`).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })
     : "—";
 
-const localISO = (d = new Date()) =>
+const localISO = (d = shopNowLocal()) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
 const addDays = (iso, days) => {
@@ -553,7 +554,19 @@ const ModalShell = ({ title, icon: Icon, onClose, children, footer, size = "md" 
 // Options page). A cheque saved before accounts existed only has bank text;
 // that's shown as the empty choice so editing it doesn't lose it. Under the
 // select, the in-use cheque book's next leaf is shown as a reminder.
-const BankSelect = ({ banks, books = [], value, legacyText, onChange }) => {
+// When `books` is given (writing a cheque), only accounts with a cheque book
+// are offered: a cheque can't be written on an account with no book. The
+// selected account stays listed even without one, so an old cheque still edits.
+const BankSelect = ({ banks: allBanks, books, value, legacyText, onChange }) => {
+  const banks = books ? chequeBanks(allBanks, books, value) : allBanks;
+  if (books && allBanks.length && !banks.length) {
+    return (
+      <div className={`${inputCls} bg-gray-50 text-gray-500`}>
+        {legacyText ? `${legacyText} · ` : "No cheque books yet. "}
+        Add one under the <span className="font-semibold text-gray-700">Cheque books</span> tab.
+      </div>
+    );
+  }
   if (!banks.length) {
     return (
       <div className={`${inputCls} bg-gray-50 text-gray-500`}>
@@ -562,7 +575,7 @@ const BankSelect = ({ banks, books = [], value, legacyText, onChange }) => {
       </div>
     );
   }
-  const current = value && books.find((b) => String(b.bank) === String(value) && b.status === "IN_USE" && b.next_leaf);
+  const current = value && (books || []).find((b) => String(b.bank) === String(value) && b.status === "IN_USE" && b.next_leaf);
   return (
     <>
       <select className={inputCls} value={value} onChange={(e) => onChange(e.target.value)}>
@@ -577,6 +590,11 @@ const BankSelect = ({ banks, books = [], value, legacyText, onChange }) => {
     </>
   );
 };
+
+// Bank accounts a cheque can be written on: those with a cheque book added,
+// plus `keep` (the one already chosen) so editing never loses it.
+const chequeBanks = (banks, books = [], keep = "") =>
+  banks.filter((b) => String(b.id) === String(keep) || books.some((book) => String(book.bank) === String(b.id)));
 
 // With exactly one bank account, it's the bank for every new cheque.
 const defaultBank = (banks) => (banks.length === 1 ? String(banks[0].id) : "");
@@ -862,7 +880,7 @@ const ChequeModal = ({ cheque, suppliers, banks, books, invoices, allCheques, de
     payee: cheque?.payee ?? "",
     cheque_number: cheque?.cheque_number ?? "",
     bank: cheque?.bank ?? "",
-    cheque_bank: cheque ? (cheque.cheque_bank ? String(cheque.cheque_bank) : "") : defaultBank(banks),
+    cheque_bank: cheque ? (cheque.cheque_bank ? String(cheque.cheque_bank) : "") : defaultBank(chequeBanks(banks, books)),
     cheque_date: cheque?.cheque_date ?? localISO(),
     issued_date: cheque?.issued_date ?? localISO(),
     amount: cheque?.amount ?? "",
@@ -1163,7 +1181,7 @@ const ChequeBatchModal = ({ suppliers, banks, books, invoices, allCheques, defau
   const [form, setForm] = useState(() => ({
     supplier: startInvoice ? String(startInvoice.supplier) : defaultSupplier ?? "",
     payee: "",
-    cheque_bank: defaultBank(banks),
+    cheque_bank: defaultBank(chequeBanks(banks, books)),
     issued_date: localISO(),
     notes: "",
   }));

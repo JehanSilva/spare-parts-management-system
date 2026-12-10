@@ -1,5 +1,6 @@
 import { useEffect, useRef, useCallback } from "react";
 import { logoutUser } from "../services/api";
+import { nowMs } from "../services/clock";
 
 // 1 Hour in milliseconds
 const INACTIVITY_LIMIT = 60 * 60 * 1000;
@@ -25,7 +26,7 @@ const useAutoLogout = () => {
     if (decoded && decoded.exp) {
       // exp is in seconds, convert to milliseconds
       const expirationTime = decoded.exp * 1000;
-      const currentTime = Date.now();
+      const currentTime = nowMs(); // server clock: exp was set by the server
 
       if (currentTime >= expirationTime) {
         console.log("Token expired. Auto-logging out.");

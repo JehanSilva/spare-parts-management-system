@@ -14,9 +14,20 @@ import {
 } from "lucide-react";
 import { fetchParts, restockPart, fetchRestockHistory, fetchSuppliers } from "../../services/api";
 import SupplierSelect from "./SupplierSelect";
+import { shopNowLocal } from "../../services/clock";
+import {
+  pricesToPercents,
+  minPriceToPercent,
+  sellFromMarkup,
+  costFromDiscount,
+  minFromMaxDiscount,
+  percentOnly,
+  profitSummary,
+  toPercentString,
+} from "./pricing";
 
-// Today as local "YYYY-MM-DD" (toISOString would give the UTC day).
-const localDay = (d = new Date()) =>
+// A day as "YYYY-MM-DD"; default today in Sri Lanka by the server's clock.
+const localDay = (d = shopNowLocal()) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
@@ -44,6 +55,25 @@ const entryForPart = (part) => ({
   supplier_id: part?.supplier ? String(part.supplier) : "",
   buy_price: part?.buy_price || "",
 });
+
+// A small "% box" for the price calculator, styled like the Add Part form's.
+const PercentBox = ({ label, value, onChange, title, hint }) => (
+  <div className="flex items-center gap-2">
+    <label className="text-[11px] font-semibold text-gray-500 shrink-0">{label}</label>
+    <div className="relative w-20">
+      <input
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        inputMode="decimal"
+        placeholder="—"
+        title={title}
+        className="w-full py-1.5 pl-2 pr-6 bg-white border border-gray-300 rounded-lg text-xs font-mono text-right focus:ring-2 focus:ring-blue-500 focus:outline-none"
+      />
+      <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[11px] text-gray-400">%</span>
+    </div>
+    <span className="text-[10px] text-gray-400 leading-tight">{hint}</span>
+  </div>
+);
 
 // ─── Weighted Average Preview ────────────────────────────────────────────────
 const computePreview = (currentQty, currentBuyPrice, entries) => {
@@ -152,6 +182,13 @@ const QuickRestockModal = ({ onClose, onSuccess, initialPart = null }) => {
     initialPart ? [entryForPart(initialPart)] : [emptyEntry()]
   );
   const [sellPrice, setSellPrice] = useState(initialPart ? initialPart.sell_price || "" : "");
+  // Minimum selling price (POS discount floor); blank = no limit.
+  const [minSellPrice, setMinSellPrice] = useState(initialPart?.min_sell_price ?? "");
+  // Price calculator — same maths as the Add Part form (./pricing). Each %
+  // box shows the figure implied by the prices, except the one being typed
+  // in: { entryId, field: "markup" | "discount" | "minDiscount", value }.
+  // Typing a price directly clears it. The %s aren't saved; they fill prices.
+  const [typedPct, setTypedPct] = useState(null);
   // The day the stock arrived — today unless it's being entered late.
   const today = localDay();
   const [restockDate, setRestockDate] = useState(today);
@@ -193,6 +230,8 @@ const QuickRestockModal = ({ onClose, onSuccess, initialPart = null }) => {
     setSearchResults([]);
     setEntries([entryForPart(part)]);
     setSellPrice(part.sell_price || "");
+    setMinSellPrice(part.min_sell_price ?? "");
+    setTypedPct(null);
     setError("");
     setFieldErrors({});
   };
@@ -202,6 +241,8 @@ const QuickRestockModal = ({ onClose, onSuccess, initialPart = null }) => {
     setSearchTerm("");
     setEntries([emptyEntry()]);
     setSellPrice("");
+    setMinSellPrice("");
+    setTypedPct(null);
     setError("");
     setFieldErrors({});
     setActiveTab("restock");
@@ -216,6 +257,49 @@ const QuickRestockModal = ({ onClose, onSuccess, initialPart = null }) => {
       delete next[`${id}_${field}`];
       return next;
     });
+  };
+
+  const clearFieldError = (key) =>
+    setFieldErrors((prev) => {
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+
+  // ── Price calculator handlers ──
+  const pctValue = (entryId, field, implied) =>
+    typedPct && typedPct.field === field && typedPct.entryId === entryId ? typedPct.value : implied;
+
+  // Markup % on this supplier's cost → the (shared) selling price.
+  const handleMarkupChange = (entry, raw) => {
+    const value = percentOnly(raw);
+    setTypedPct({ entryId: entry.id, field: "markup", value });
+    const cost = parseFloat(entry.buy_price);
+    const markup = parseFloat(value);
+    if (cost > 0 && !isNaN(markup)) {
+      setSellPrice(sellFromMarkup(cost, markup));
+      clearFieldError("sell_price");
+    }
+  };
+
+  // Supplier discount % off the selling price → this supplier's buy price.
+  const handleDiscountChange = (entry, raw) => {
+    const value = percentOnly(raw);
+    setTypedPct({ entryId: entry.id, field: "discount", value });
+    const sell = parseFloat(sellPrice);
+    const discount = parseFloat(value);
+    if (sell > 0 && !isNaN(discount)) updateEntry(entry.id, "buy_price", costFromDiscount(sell, discount));
+  };
+
+  // Max discount % a cashier may give → the minimum selling price.
+  const handleMinDiscountChange = (raw) => {
+    const value = percentOnly(raw);
+    setTypedPct({ entryId: null, field: "minDiscount", value });
+    const sell = parseFloat(sellPrice);
+    const discount = parseFloat(value);
+    if (sell > 0 && !isNaN(discount)) setMinSellPrice(minFromMaxDiscount(sell, discount));
+    else if (value === "") setMinSellPrice(""); // clearing the % clears the limit
+    clearFieldError("min_sell_price");
   };
 
   const addEntry = () => setEntries((prev) => [...prev, emptyEntry()]);
@@ -246,6 +330,14 @@ const QuickRestockModal = ({ onClose, onSuccess, initialPart = null }) => {
       errors.sell_price = "Selling price must be ≥ 0";
       valid = false;
     }
+    const min = parseFloat(minSellPrice);
+    if (minSellPrice !== "" && (isNaN(min) || min < 0)) {
+      errors.min_sell_price = "Minimum price must be ≥ 0";
+      valid = false;
+    } else if (minSellPrice !== "" && !isNaN(sell) && min > sell) {
+      errors.min_sell_price = "Can't be above the selling price";
+      valid = false;
+    }
 
     setFieldErrors(errors);
     return valid;
@@ -274,7 +366,13 @@ const QuickRestockModal = ({ onClose, onSuccess, initialPart = null }) => {
 
     setIsSubmitting(true);
     try {
-      const result = await restockPart(selectedPart.id, payload, parseFloat(sellPrice), restockDate || today);
+      const result = await restockPart(
+        selectedPart.id,
+        payload,
+        parseFloat(sellPrice),
+        restockDate || today,
+        minSellPrice === "" ? "" : parseFloat(minSellPrice)
+      );
       const supplierCount = new Set(payload.map((p) => p.supplier_id).filter(Boolean)).size;
       const msg =
         supplierCount > 1
@@ -540,12 +638,49 @@ const QuickRestockModal = ({ onClose, onSuccess, initialPart = null }) => {
                                   : "border-gray-300"
                               }`}
                               value={entry.buy_price}
-                              onChange={(e) => updateEntry(entry.id, "buy_price", e.target.value)}
+                              onChange={(e) => {
+                                setTypedPct(null);
+                                updateEntry(entry.id, "buy_price", e.target.value);
+                              }}
                             />
                             {fieldErrors[`${entry.id}_buy_price`] && (
                               <p className="text-xs text-red-500 mt-0.5">{fieldErrors[`${entry.id}_buy_price`]}</p>
                             )}
                           </div>
+
+                          {/* Price calculator for this supplier's price */}
+                          {(() => {
+                            const implied = pricesToPercents(entry.buy_price, sellPrice);
+                            const cost = parseFloat(entry.buy_price);
+                            const sell = parseFloat(sellPrice);
+                            const markup = pctValue(entry.id, "markup", implied.markup);
+                            const discount = pctValue(entry.id, "discount", implied.discount);
+                            return (
+                              <div className="sm:col-span-2 -mt-1 space-y-1.5">
+                                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+                                  <PercentBox
+                                    label="Markup"
+                                    value={markup}
+                                    onChange={(v) => handleMarkupChange(entry, v)}
+                                    title="Markup on this buy price — works out the selling price"
+                                    hint={markup && !(cost > 0) ? "Enter the buy price first" : "\u2192 sets selling price"}
+                                  />
+                                  <PercentBox
+                                    label="Supplier discount"
+                                    value={discount}
+                                    onChange={(v) => handleDiscountChange(entry, v)}
+                                    title="Discount the supplier gave off the selling price — works out the buy price"
+                                    hint={discount && !(sell > 0) ? "Enter the selling price first" : "\u2192 sets buy price"}
+                                  />
+                                </div>
+                                {cost > 0 && sell > 0 && (
+                                  <p className={`text-xs font-semibold ${sell - cost < 0 ? "text-red-600" : "text-emerald-700"}`}>
+                                    {profitSummary(cost, sell, formatLKR)}
+                                  </p>
+                                )}
+                              </div>
+                            );
+                          })()}
 
                           {/* Invoice number */}
                           <div>
@@ -588,36 +723,92 @@ const QuickRestockModal = ({ onClose, onSuccess, initialPart = null }) => {
                     <Plus size={15} /> Add Another Supplier
                   </button>
 
-                  {/* ── Selling Price ── */}
-                  <div className="bg-gray-50 border border-gray-200 rounded-xl p-4">
-                    <label className="block text-xs font-semibold text-gray-600 mb-1">
-                      Selling Price (LKR) <span className="text-red-500">*</span>
-                    </label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      placeholder="e.g. 1800.00"
-                      className={`w-full sm:w-1/3 p-2 border rounded-lg focus:ring-2 focus:ring-blue-500 focus:outline-none text-sm ${
-                        fieldErrors.sell_price ? "border-red-400 bg-red-50" : "border-gray-300"
-                      }`}
-                      value={sellPrice}
-                      onChange={(e) => {
-                        setSellPrice(e.target.value);
-                        setFieldErrors((prev) => {
-                          const next = { ...prev };
-                          delete next.sell_price;
-                          return next;
-                        });
-                      }}
-                    />
-                    {fieldErrors.sell_price && (
-                      <p className="text-xs text-red-500 mt-0.5">{fieldErrors.sell_price}</p>
-                    )}
-                    <p className="text-xs text-gray-400 mt-1">
-                      Defaults to the current selling price. Leave as-is to keep it unchanged.
-                    </p>
-                  </div>
+                  {/* ── Selling Price & discount limit ── */}
+                  {(() => {
+                    const sell = parseFloat(sellPrice);
+                    const min = parseFloat(minSellPrice);
+                    const hasMin = minSellPrice !== "" && !isNaN(min);
+                    const minInvalid = hasMin && !isNaN(sell) && min > sell;
+                    // Profit at the floor is measured against what the stock
+                    // will cost on average after this restock.
+                    const costBasis = preview && preview.addedQty > 0 ? preview.newAvg : parseFloat(selectedPart.buy_price);
+                    const maxDiscount = pctValue(null, "minDiscount", minPriceToPercent(sellPrice, minSellPrice));
+                    return (
+                      <div className="bg-gray-50 border border-gray-200 rounded-xl p-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div>
+                          <label className="block text-xs font-semibold text-gray-600 mb-1">
+                            Selling Price (LKR) <span className="text-red-500">*</span>
+                          </label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            placeholder="e.g. 1800.00"
+                            className={`w-full p-2 border rounded-lg focus:ring-2 focus:ring-blue-500 focus:outline-none text-sm ${
+                              fieldErrors.sell_price ? "border-red-400 bg-red-50" : "border-gray-300"
+                            }`}
+                            value={sellPrice}
+                            onChange={(e) => {
+                              setTypedPct(null);
+                              setSellPrice(e.target.value);
+                              clearFieldError("sell_price");
+                            }}
+                          />
+                          {fieldErrors.sell_price && (
+                            <p className="text-xs text-red-500 mt-0.5">{fieldErrors.sell_price}</p>
+                          )}
+                          <p className="text-xs text-gray-400 mt-1">
+                            Defaults to the current selling price. Leave as-is to keep it unchanged.
+                          </p>
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-semibold text-gray-600 mb-1">
+                            Minimum Selling Price (LKR) <span className="text-gray-400 font-normal">(optional)</span>
+                          </label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            placeholder="Blank = no discount limit"
+                            className={`w-full p-2 border rounded-lg focus:ring-2 focus:ring-blue-500 focus:outline-none text-sm ${
+                              fieldErrors.min_sell_price || minInvalid ? "border-red-400 bg-red-50" : "border-gray-300"
+                            }`}
+                            value={minSellPrice}
+                            onChange={(e) => {
+                              setTypedPct(null);
+                              setMinSellPrice(e.target.value);
+                              clearFieldError("min_sell_price");
+                            }}
+                          />
+                          <div className="mt-1.5">
+                            <PercentBox
+                              label="Max discount"
+                              value={maxDiscount}
+                              onChange={handleMinDiscountChange}
+                              title="Largest discount off the selling price a cashier may give — works out the minimum price"
+                              hint={maxDiscount && !(sell > 0) ? "Enter the selling price first" : "\u2192 sets minimum price"}
+                            />
+                          </div>
+                          <p className={`text-xs mt-1 ${fieldErrors.min_sell_price || minInvalid ? "text-red-500" : "text-gray-400"}`}>
+                            {fieldErrors.min_sell_price ||
+                              (minInvalid
+                                ? "Minimum selling price can't be above the selling price."
+                                : hasMin && !isNaN(sell)
+                                  ? `Cashiers can discount up to ${formatLKR(sell - min)} per unit.`
+                                  : "The lowest price a cashier may sell this at.")}
+                          </p>
+                          {hasMin && !minInvalid && min > 0 && costBasis > 0 && (
+                            <p className={`mt-1 text-xs font-semibold ${min < costBasis ? "text-red-600" : "text-emerald-700"}`}>
+                              {min < costBasis
+                                ? `At the minimum price: below avg cost \u2014 loss ${formatLKR(costBasis - min)} per unit`
+                                : `At the minimum price: Profit ${formatLKR(min - costBasis)} \u00b7 Markup ${toPercentString(((min - costBasis) / costBasis) * 100)}% \u00b7 Margin ${toPercentString(((min - costBasis) / min) * 100)}%`}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   {/* ── Live Preview Summary ── */}
                   {preview && preview.addedQty > 0 && (

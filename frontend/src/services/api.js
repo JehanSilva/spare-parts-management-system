@@ -83,7 +83,9 @@ export const linkCompatiblePart = async (id, otherId) =>
 export const unlinkCompatiblePart = async (id) =>
   (await API.post(`/parts/${id}/compatible/unlink/`)).data;
 // restockDate: optional "YYYY-MM-DD" to back-date the restock (today or earlier).
-export const restockPart = async (id, entries, sellPrice, restockDate) =>
+// minSellPrice: optional new minimum selling price; "" clears the discount
+// limit, undefined leaves it as it is.
+export const restockPart = async (id, entries, sellPrice, restockDate, minSellPrice) =>
   (
     await API.post(`/parts/${id}/restock/`, {
       entries,
@@ -91,6 +93,7 @@ export const restockPart = async (id, entries, sellPrice, restockDate) =>
         ? { sell_price: sellPrice }
         : {}),
       ...(restockDate ? { restock_date: restockDate } : {}),
+      ...(minSellPrice !== undefined ? { min_sell_price: minSellPrice } : {}),
     })
   ).data;
 export const fetchRestockHistory = async (id) =>
@@ -227,6 +230,9 @@ export const fetchEmployeeAttendance = async (empId, month, year) =>
 // --- ATTENDANCE SERVICES ---
 export const fetchAttendanceSheet = async (date) => (await API.get("/attendance/", { params: { date } })).data;
 export const markAttendanceSheet = async (data) => (await API.post("/attendance/mark/", data)).data;
+// Leave asked for in advance, over a date range: { employee, start_date,
+// end_date, status, leave_reason, is_paid, notes } -> { saved, skipped }.
+export const bookLeave = async (data) => (await API.post("/attendance/leave/", data)).data;
 export const fetchAttendanceMonth = async (month, year) =>
   (await API.get("/attendance/month/", { params: { month, year } })).data;
 

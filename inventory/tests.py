@@ -4563,3 +4563,378 @@ class PartSupplierComparisonAPITest(TestCase):
         self.assertEqual([p["part_number"] for p in self._get("AF-D")["parts"]], ["AF-D"])
         self.assertEqual(self._get("a")["suppliers"], [])
         self.assertEqual(self._get("no such part")["parts"], [])
+
+
+class NewPartInvoiceNumberTest(TestCase):
+    """A new part's initial stock can carry an invoice number, added right after creating it."""
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=User.objects.create_user(username="invuser", password="password"))
+
+    def _create(self, **extra):
+        response = self.client.post(reverse('add_part'), {
+            'name': 'Spark Plug', 'part_number': 'SP-1', 'buy_price': 400,
+            'sell_price': 700, 'stock_qty': 6, **extra,
+        }, format='json')
+        self.assertIn(response.status_code, (status.HTTP_200_OK, status.HTTP_201_CREATED), response.data)
+        return response.data
+
+    def test_create_returns_initial_record_and_invoice_can_be_added_after(self):
+        data = self._create()
+        record = RestockRecord.objects.get(pk=data['restock_record_id'])
+        self.assertEqual(record.invoice_number, '')
+
+        response = self.client.put(
+            reverse('edit_restock_record', args=[data['id'], record.pk]),
+            {'invoice_number': ' INV-77 '}, format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        record.refresh_from_db()
+        part = Part.objects.get(pk=data['id'])
+        self.assertEqual(record.invoice_number, 'INV-77')
+        self.assertEqual((record.quantity, part.stock_qty, part.buy_price), (6, 6, Decimal('400.00')))
+
+    def test_invoice_number_sent_with_the_part_is_stored(self):
+        data = self._create(invoice_number='INV-9')
+        self.assertEqual(RestockRecord.objects.get(pk=data['restock_record_id']).invoice_number, 'INV-9')
+
+    def test_no_stock_means_no_record(self):
+        self.assertIsNone(self._create(stock_qty=0)['restock_record_id'])
+
+
+class ServerTimeAPITest(TestCase):
+    """The clock the frontend syncs to, so a wrong device clock can't date records."""
+
+    def test_returns_now_and_colombo_today_without_login(self):
+        response = APIClient().get(reverse('server_time'))
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        from django.utils.dateparse import parse_datetime
+        server_now = parse_datetime(response.data['now'])
+        self.assertLess(abs((timezone.now() - server_now).total_seconds()), 5)
+        self.assertEqual(response.data['timezone'], 'Asia/Colombo')
+        self.assertEqual(response.data['today'], timezone.localdate().isoformat())
+
+
+class RestockMinSellPriceTest(TestCase):
+    """Quick Restock can set or clear the part's minimum selling price (max discount)."""
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=User.objects.create_user(username="rsmin", password="password"))
+        self.part = Part.objects.create(name="Wiper", part_number="WP-1", buy_price=900,
+                                        sell_price=1950, min_sell_price=1700, stock_qty=2)
+        self.url = reverse('restock_part', args=[self.part.id])
+
+    def _restock(self, **extra):
+        return self.client.post(self.url, {
+            "entries": [{"quantity": 3, "buy_price": 1000}], **extra,
+        }, format='json')
+
+    def test_sets_min_price_with_new_sell_price(self):
+        response = self._restock(sell_price=2200, min_sell_price=1980)
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        self.part.refresh_from_db()
+        self.assertEqual((self.part.sell_price, self.part.min_sell_price, self.part.stock_qty),
+                         (Decimal('2200.00'), Decimal('1980.00'), 5))
+
+    def test_blank_clears_and_absent_keeps(self):
+        self.assertEqual(self._restock().status_code, status.HTTP_200_OK)
+        self.part.refresh_from_db()
+        self.assertEqual(self.part.min_sell_price, Decimal('1700.00'))
+        self.assertEqual(self._restock(min_sell_price='').status_code, status.HTTP_200_OK)
+        self.part.refresh_from_db()
+        self.assertIsNone(self.part.min_sell_price)
+
+    def test_min_above_sell_price_is_refused_and_nothing_changes(self):
+        response = self._restock(sell_price=1500, min_sell_price=1600)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.part.refresh_from_db()
+        self.assertEqual((self.part.stock_qty, self.part.sell_price), (2, Decimal('1950.00')))
+
+
+class BookLeaveAPITest(TestCase):
+    """Leave requested in advance is booked over a range, so those days need no marking."""
+
+    def setUp(self):
+        from datetime import date
+        self.client = APIClient()
+        self.client.force_authenticate(user=User.objects.create_user(username="leaveuser", password="password"))
+        self.emp = Employee.objects.create(first_name="Sunil", last_name="Perera", role="Mechanic",
+                                           date_joined=date(2025, 1, 1))  # Mon–Sat
+        Holiday.objects.create(date="2026-12-16", name="Poya", holiday_type="POYA")
+        # Already marked before booking: must be left alone.
+        Attendance.objects.create(employee=self.emp, date="2026-12-17", status="PRESENT")
+
+    def _book(self, **extra):
+        return self.client.post(reverse('book_leave'), {
+            "employee": self.emp.id, "start_date": "2026-12-14", "end_date": "2026-12-20",
+            "status": "ABSENT", "leave_reason": "ANNUAL", "is_paid": True, "notes": "Trip", **extra,
+        }, format='json')
+
+    def test_books_working_days_and_skips_the_rest(self):
+        response = self._book()
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
+        booked = sorted(a['date'] for a in response.data['saved'])
+        # Mon 14, Tue 15, Fri 18, Sat 19 — Wed 16 holiday, Thu 17 marked, Sun 20 off.
+        self.assertEqual(booked, ["2026-12-14", "2026-12-15", "2026-12-18", "2026-12-19"])
+        self.assertEqual(
+            {s['date']: s['reason'] for s in response.data['skipped']},
+            {"2026-12-16": "holiday", "2026-12-17": "already marked", "2026-12-20": "day off"},
+        )
+        mark = Attendance.objects.get(employee=self.emp, date="2026-12-14")
+        self.assertEqual((mark.status, mark.leave_reason, mark.informed, mark.is_paid, mark.notes),
+                         ("ABSENT", "ANNUAL", True, True, "Trip"))
+        self.assertEqual(Attendance.objects.get(employee=self.emp, date="2026-12-17").status, "PRESENT")
+
+        # Booked days show as already marked on that day's sheet.
+        sheet = self.client.get(reverse('get_attendance_sheet'), {"date": "2026-12-15"}).data
+        self.assertEqual(sheet['rows'][0]['attendance']['status'], "ABSENT")
+
+    def test_half_day_single_date(self):
+        response = self._book(end_date="", start_date="2026-12-21", status="HALF_DAY")
+        self.assertEqual([a['status'] for a in response.data['saved']], ["HALF_DAY"])
+
+    def test_rejects_present_bad_range_and_unknown_employee(self):
+        self.assertEqual(self._book(status="PRESENT").status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(self._book(end_date="2026-12-01").status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(self._book(employee=99999).status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(Attendance.objects.filter(status="ABSENT").exists())
+
+
+class LeaveBookedEarlierTest(TestCase):
+    """Leave marked before the day is flagged as booked earlier (booked_at)."""
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=User.objects.create_user(username="bookedat", password="password"))
+        self.emp = Employee.objects.create(first_name="Kamal", last_name="Silva", role="Mechanic",
+                                           working_days=WEEK, date_joined="2025-01-01")
+        self.today = timezone.localdate()
+
+    def _mark(self, day, **mark):
+        response = self.client.post(reverse('mark_attendance_sheet'), {
+            "date": day.isoformat(), "attendances": [{"employee": self.emp.id, **mark}],
+        }, format='json')
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        return response.data['saved'][0]
+
+    def test_future_leave_from_calendar_is_booked_and_stays_booked(self):
+        day = self.today + timedelta(days=3)
+        first = self._mark(day, status="ABSENT", informed=True)
+        self.assertIsNotNone(first['booked_at'])
+        # Editing it later (e.g. adding a reason) keeps the original booking time.
+        again = self._mark(day, status="HALF_DAY", leave_reason="ANNUAL", informed=True)
+        self.assertEqual(again['booked_at'], first['booked_at'])
+        # Marked present after all: no longer booked leave.
+        self.assertIsNone(self._mark(day, status="PRESENT")['booked_at'])
+
+    def test_leave_marked_on_the_day_is_not_booked_earlier(self):
+        self.assertIsNone(self._mark(self.today, status="ABSENT")['booked_at'])
+
+    def test_book_leave_range_stamps_only_days_to_come(self):
+        response = self.client.post(reverse('book_leave'), {
+            "employee": self.emp.id, "status": "ABSENT",
+            "start_date": (self.today - timedelta(days=1)).isoformat(),
+            "end_date": (self.today + timedelta(days=1)).isoformat(),
+        }, format='json')
+        booked = {a['date']: a['booked_at'] for a in response.data['saved']}
+        self.assertIsNone(booked[(self.today - timedelta(days=1)).isoformat()])
+        self.assertIsNone(booked[self.today.isoformat()])
+        self.assertIsNotNone(booked[(self.today + timedelta(days=1)).isoformat()])
+
+
+WEEK = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+
+
+class OutsidePartSaleTest(TestCase):
+    """A part bought in for one job: sold like a part, never touches stock."""
+
+    def setUp(self):
+        self.client = APIClient()
+        self.user = User.objects.create_user(username="outsideuser", password="password")
+        self.client.force_authenticate(user=self.user)
+        self.part = Part.objects.create(
+            name="Oil Filter", part_number="OF-1", buy_price=500, sell_price=800, stock_qty=5,
+        )
+
+    def _sell(self, extra=None):
+        items = [
+            {"item_type": "PART", "part_id": str(self.part.id), "quantity": 1, "unit_price": 800, "discount": 0},
+            {"item_type": "OUTSIDE", "description": "Alternator", "quantity": 2,
+             "unit_price": 15000, "unit_cost": 10000, "discount": 500, "warranty": 3},
+            {"item_type": "LABOR", "description": "Fit alternator", "quantity": 1, "unit_price": 2000, "unit_cost": 0},
+        ] + (extra or [])
+        return self.client.post(reverse('create_sale'), {"customer_name": "Walk-in", "items": items}, format='json')
+
+    def test_sale_saves_outside_line_without_stock(self):
+        res = self._sell()
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED, res.data)
+        line = SaleItem.objects.get(item_type='OUTSIDE')
+        self.assertIsNone(line.part_id)
+        self.assertEqual(line.description, "Alternator")
+        self.assertEqual(line.unit_cost, Decimal('10000'))
+        self.assertEqual(line.total_price, Decimal('29000'))
+        self.assertEqual(line.warranty_period_months, 3)
+        self.part.refresh_from_db()
+        self.assertEqual(self.part.stock_qty, 4)
+        self.assertEqual(Sale.objects.get().total_amount, Decimal('31800'))
+
+    def test_validation(self):
+        bad_name = self._sell([{"item_type": "OUTSIDE", "description": " ", "quantity": 1, "unit_price": 10, "unit_cost": 5}])
+        self.assertEqual(bad_name.status_code, status.HTTP_400_BAD_REQUEST)
+        bad_cost = self._sell([{"item_type": "OUTSIDE", "description": "Belt", "quantity": 1, "unit_price": 10, "unit_cost": -1}])
+        self.assertEqual(bad_cost.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(Sale.objects.count(), 0)
+
+    def test_reports_count_it_as_parts(self):
+        self._sell()
+        today = timezone.localdate()
+        daily = self.client.get(reverse('daily_report'), {'date': today.isoformat()}).data
+        self.assertEqual(Decimal(str(daily['parts_revenue'])), Decimal('29800'))
+        self.assertEqual(Decimal(str(daily['labor_revenue'])), Decimal('2000'))
+        self.assertEqual(Decimal(str(daily['labor_cost'])), Decimal('0'))
+        self.assertEqual(Decimal(str(daily['total_investment'])), Decimal('20500'))
+        self.assertEqual(daily['units_sold'], 3)
+        self.assertEqual(Decimal(str(daily['today_profit'])), Decimal('11300'))
+        outside = [i for s in daily['sales'] for i in s['items'] if i['item_type'] == 'OUTSIDE']
+        self.assertEqual(outside[0]['part_name'], "Alternator")
+
+        monthly = self.client.get(reverse('monthly_report'), {'year': today.year, 'month': today.month}).data
+        names = {p['part_name']: p for p in monthly['top_parts']}
+        self.assertEqual(names['Alternator']['quantity'], 2)
+        self.assertEqual(names['Alternator']['part_number'], "Outside part")
+
+    def test_reverse_returns_outside_line_to_cart(self):
+        sale_id = self._sell().data['id']
+        res = self.client.post(reverse('reverse_sale', args=[sale_id]))
+        self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
+        items = ActiveCart.objects.get().items
+        outside = [i for i in items if i.get('item_type') == 'OUTSIDE']
+        self.assertEqual(len(outside), 1)
+        self.assertEqual(outside[0]['name'], "Alternator")
+        self.assertEqual(outside[0]['buy_price'], 10000.0)
+        self.assertEqual(outside[0]['sell_price'], 15000.0)
+
+
+class ReportProfitSplitTest(OutsidePartSaleTest):
+    """Gross profit is reported split into parts and labour."""
+
+    def test_split_adds_up(self):
+        self._sell([{"item_type": "LABOR", "description": "Wiring", "quantity": 1, "unit_price": 3000, "unit_cost": 1000}])
+        today = timezone.localdate()
+        for name, params in (('daily_report', {'date': today.isoformat()}),
+                             ('monthly_report', {'year': today.year, 'month': today.month})):
+            r = self.client.get(reverse(name), params).data
+            # Parts: 800 + 29000 revenue, 500 + 20000 cost. Labour: 2000 + 3000, 1000 cost.
+            self.assertEqual(Decimal(str(r['parts_profit'])), Decimal('9300'), name)
+            self.assertEqual(Decimal(str(r['labor_profit'])), Decimal('4000'), name)
+            self.assertEqual(Decimal(str(r['parts_profit'])) + Decimal(str(r['labor_profit'])),
+                             Decimal(str(r['today_profit'])), name)
+
+
+class ReverseRedoKeepsInvoiceNumberTest(OutsidePartSaleTest):
+    """Reverse & Redo: the redone sale comes back under the original id."""
+
+    def test_redo_reuses_original_id(self):
+        sale_id = self._sell().data['id']
+        self.client.post(reverse('reverse_sale', args=[sale_id]))
+        cart = ActiveCart.objects.get()
+        self.assertEqual(str(cart.original_sale_id), sale_id)
+
+        # The POS syncs the cart back (with the id) before checking out.
+        res = self.client.post(reverse('sync_active_carts'), [{
+            'id': cart.id, 'items': cart.items, 'original_sale_id': sale_id,
+        }], format='json')
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(str(ActiveCart.objects.get().original_sale_id), sale_id)
+
+        redo = self.client.post(reverse('create_sale'), {
+            'customer_name': 'Walk-in', 'original_sale_id': sale_id,
+            'items': [{"item_type": "PART", "part_id": str(self.part.id), "quantity": 1, "unit_price": 800}],
+        }, format='json')
+        self.assertEqual(redo.status_code, status.HTTP_201_CREATED, redo.data)
+        self.assertEqual(redo.data['id'], sale_id)
+
+    def test_taken_or_bad_id_gets_a_new_one(self):
+        existing = self._sell().data['id']
+        for original in (existing, 'not-a-uuid'):
+            res = self.client.post(reverse('create_sale'), {
+                'customer_name': 'Walk-in', 'original_sale_id': original,
+                'items': [{"item_type": "PART", "part_id": str(self.part.id), "quantity": 1, "unit_price": 800}],
+            }, format='json')
+            self.assertEqual(res.status_code, status.HTTP_201_CREATED, res.data)
+            self.assertNotEqual(res.data['id'], existing)
+
+
+class CustomerListStatsTest(TestCase):
+    """The customer list carries visits / spend / owed per customer and plate."""
+
+    def setUp(self):
+        self.client = APIClient()
+        self.user = User.objects.create_user(username="statsuser", password="password")
+        self.client.force_authenticate(user=self.user)
+        self.customer = Customer.objects.create(name="Kamal Perera", phone="0771234567")
+        self.car = CustomerVehicle.objects.create(customer=self.customer, vehicle_number="CAB-1234")
+        CustomerVehicle.objects.create(customer=self.customer, vehicle_number="KT-9999")
+        Customer.objects.create(name="Nobody Yet")
+
+        def sale(total, paid, payment_status='PAID', plate="CAB-1234", status_='COMPLETED'):
+            return Sale.objects.create(customer=self.customer, customer_name="Kamal", vehicle_number=plate,
+                                       total_amount=total, amount_paid=paid, payment_status=payment_status, status=status_)
+        sale(5000, 5000)
+        sale(3000, 1000, 'PARTIAL', plate="cab-1234")   # lower-case plate still counts
+        sale(2000, 0, 'CREDIT', plate="")
+        sale(9999, 9999, status_='CANCELLED')            # ignored
+
+    def test_stats(self):
+        res = self.client.get(reverse('get_customers'))
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        by_name = {c['name']: c for c in res.data}
+        stats = by_name['Kamal Perera']['stats']
+        self.assertEqual(stats['visits'], 3)
+        self.assertEqual(Decimal(str(stats['spent'])), Decimal('10000'))
+        self.assertEqual(Decimal(str(stats['owed'])), Decimal('4000'))
+        self.assertEqual(by_name['Kamal Perera']['total_sales'], 3)
+
+        vehicles = {v['vehicle_number']: v['stats'] for v in by_name['Kamal Perera']['vehicles']}
+        self.assertEqual(vehicles['CAB-1234']['visits'], 2)
+        self.assertEqual(Decimal(str(vehicles['CAB-1234']['spent'])), Decimal('8000'))
+        self.assertEqual(vehicles['KT-9999']['visits'], 0)
+
+        self.assertEqual(by_name['Nobody Yet']['stats']['visits'], 0)
+        self.assertIsNone(by_name['Nobody Yet']['stats']['last_visit'])
+
+    def test_search_does_not_inflate_stats(self):
+        res = self.client.get(reverse('get_customers'), {'search': 'CAB'})
+        self.assertEqual(len(res.data), 1)
+        self.assertEqual(Decimal(str(res.data[0]['stats']['spent'])), Decimal('10000'))
+
+
+class VehicleRegistryStatsTest(TestCase):
+    """The vehicle registry carries per-plate visits, spend and km/month."""
+
+    def setUp(self):
+        self.client = APIClient()
+        self.user = User.objects.create_user(username="vstats", password="password")
+        self.client.force_authenticate(user=self.user)
+        CustomerVehicle.objects.create(vehicle_number="CAB-1234")
+        CustomerVehicle.objects.create(vehicle_number="NEW-0001")
+        now = timezone.now()
+        Sale.objects.create(customer_name="A", vehicle_number="CAB-1234", total_amount=4000, amount_paid=4000,
+                            mileage=50000, created_at=now - timedelta(days=61))
+        Sale.objects.create(customer_name="A", vehicle_number="cab-1234", total_amount=6000, amount_paid=1000,
+                            payment_status='PARTIAL', mileage=52000, created_at=now)
+
+    def test_stats(self):
+        res = self.client.get(reverse('get_customer_vehicles'))
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        stats = {v['vehicle_number']: v['stats'] for v in res.data}
+        cab = stats['CAB-1234']
+        self.assertEqual(cab['visits'], 2)
+        self.assertEqual(Decimal(str(cab['spent'])), Decimal('10000'))
+        self.assertEqual(Decimal(str(cab['owed'])), Decimal('5000'))
+        # 2,000 km over 61 days ≈ 998 km a month.
+        self.assertAlmostEqual(cab['km_per_month'], 998, delta=5)
+        self.assertEqual(stats['NEW-0001']['visits'], 0)
+        self.assertIsNone(stats['NEW-0001']['km_per_month'])

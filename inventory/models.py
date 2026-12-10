@@ -456,6 +456,10 @@ class ActiveCart(models.Model):
     # written at checkout.
     partial_amount_paid = models.CharField(max_length=20, blank=True, default='')
     credit_note = models.TextField(blank=True, default='')
+    # Set when the cart came from "Reverse & Redo": the id of the sale that was
+    # reversed. Completing the cart re-creates the sale under that same id, so
+    # its invoice number (the id's first 8 characters) doesn't change.
+    original_sale_id = models.UUIDField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

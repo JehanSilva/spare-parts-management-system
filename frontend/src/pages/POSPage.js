@@ -195,6 +195,7 @@ const toCartPayload = (cart) => ({
   payment_mode: cart.paymentMode || "PAID",
   partial_amount_paid: cart.partialAmountPaid || "",
   credit_note: cart.creditNote || "",
+  original_sale_id: cart.originalSaleId || null,
 });
 
 // A fresh repair tab. One factory rather than an object literal at each of
@@ -1763,6 +1764,7 @@ const POSPage = () => {
           paymentMode: c.payment_mode || "PAID",
           partialAmountPaid: c.partial_amount_paid || "",
           creditNote: c.credit_note || "",
+          originalSaleId: c.original_sale_id || null,
           createdAt: c.created_at || null,
         }));
 
@@ -1841,6 +1843,7 @@ const POSPage = () => {
         paymentMode: c.payment_mode || "PAID",
         partialAmountPaid: c.partial_amount_paid || "",
         creditNote: c.credit_note || "",
+        originalSaleId: c.original_sale_id || null,
         createdAt: c.created_at || null,
       }));
       if (mapped.length > 0) {
@@ -2937,6 +2940,8 @@ const POSPage = () => {
       ...(saleDate ? { created_at: saleDate } : {}),
       ...(isCredit ? { credit_note: creditNote.trim() } : {}),
       ...(paymentMode === "PARTIAL" ? { amount_paid: partialPaidNow } : {}),
+      // A reversed sale being redone keeps its invoice number.
+      ...(activeCart.originalSaleId ? { original_sale_id: activeCart.originalSaleId } : {}),
       items: cart.map((item) => {
         const originalPrice = parseFloat(item.sell_price) || 0;
         const discountAmount = parseFloat(item.discountAmount) || 0;
@@ -3639,6 +3644,13 @@ const POSPage = () => {
               </button>
             )}
           </div>
+
+          {activeCart.originalSaleId && (
+            <div className="shrink-0 px-3 py-1.5 bg-amber-50 border-b border-amber-200 text-[11px] font-semibold text-amber-800 flex items-center gap-1.5">
+              <RefreshCw size={12} className="shrink-0" />
+              Redoing invoice #{String(activeCart.originalSaleId).slice(0, 8)} — it keeps this number when completed
+            </div>
+          )}
 
           {/* PARTS / REPAIRS TABS — browser-style, so the active tab merges
               into the list beneath it and the cart reads as two separate

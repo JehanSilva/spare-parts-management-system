@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import {
   fetchCustomerVehicles,
@@ -29,13 +29,20 @@ import {
   ClipboardList,
   Building2,
   ChevronRight,
+  Fuel,
+  Hash,
+  Wallet,
+  AlertCircle,
+  ArrowUpDown,
 } from "lucide-react";
 import AlertComponent from "../components/AlertComponent";
 import { customerDisplayName } from "../components/customerName";
 import ConfirmModal from "../components/ConfirmModal";
 import CustomerLinkPicker from "../components/CustomerLinkPicker";
 import AvatarBadge from "../components/AvatarBadge";
+import TruncatedChip from "../components/TruncatedChip";
 import { FUEL_TYPES } from "../components/inspectionSchema";
+import { FUEL_TONE, FilterChips, Plate, StatCell, SummaryTile, agoText, amount, daysAgo, shortDate, statsOf } from "../components/RecordStats";
 
 const formatLKR = (amount) =>
   new Intl.NumberFormat("en-LK", { style: "currency", currency: "LKR", minimumFractionDigits: 0, maximumFractionDigits: 0 }).format(amount);
@@ -355,7 +362,7 @@ const VehicleHistoryModal = ({ vehicle, onClose }) => {
                     </div>
                     <p className="text-sm text-gray-600 mt-1 flex items-center gap-1.5 min-w-0">
                       <Building2 size={11} className="text-gray-400 shrink-0" />
-                      <span className="truncate">{estimate.insurance_company}</span>
+                      <TruncatedChip text={estimate.insurance_company} className="min-w-0" />
                     </p>
                   </div>
                   <span className="text-sm font-bold text-gray-900 shrink-0">
@@ -400,7 +407,7 @@ const VehicleHistoryModal = ({ vehicle, onClose }) => {
                     <div key={item.id} className="flex items-center justify-between text-xs">
                       <span className="text-gray-700 flex items-center gap-1.5 min-w-0">
                         {item.item_type === "LABOR" && <Wrench size={10} className="text-gray-400 shrink-0" />}
-                        <span className="truncate">{item.part_name}</span>
+                        <TruncatedChip text={item.part_name} className="min-w-0" />
                         <span className="text-gray-400 shrink-0">x{item.quantity}</span>
                       </span>
                       <span className="font-semibold text-gray-800 shrink-0">{formatLKR(item.total_price)}</span>
@@ -416,128 +423,201 @@ const VehicleHistoryModal = ({ vehicle, onClose }) => {
   );
 };
 
-const VehicleCard = ({ vehicle, onEdit, onDelete, onLink, onHistory }) => (
-  <div className="bg-white rounded-2xl border border-gray-100 shadow-sm hover:shadow-xl transition-shadow duration-300 p-5 flex flex-col">
-    {/* Header: avatar + actions */}
-    <div className="flex items-start justify-between gap-3">
-      {/* Tinted from the plate so each vehicle keeps a distinct colour; a plate
-          makes poor initials, so the badge carries the car icon instead. */}
-      <AvatarBadge name={vehicle.vehicle_number} icon={Car} />
+const VehicleCard = ({ vehicle, onEdit, onDelete, onLink, onHistory, highlight }) => {
+  const s = statsOf(vehicle);
+  const owed = amount(s.owed);
+  const owner = vehicle.customer_details;
+  const title = [vehicle.make, vehicle.model].filter(Boolean).join(" ");
+  const quiet = s.visits > 0 && daysAgo(s.last_visit) > 180;
 
-      <div className="flex items-center gap-1.5 shrink-0">
-        <button
-          onClick={() => onHistory(vehicle)}
-          title="Service history"
-          className="p-1.5 text-gray-400 hover:text-amber-600 hover:bg-amber-50 rounded-full transition-colors"
-        >
-          <History size={14} />
-        </button>
-        <button
-          onClick={() => onEdit(vehicle)}
-          className="flex items-center gap-1.5 text-xs font-semibold text-gray-600 bg-gray-100 hover:bg-gray-200 px-3 py-1.5 rounded-full transition-colors"
-          title="Edit vehicle"
-        >
-          Edit <Pencil size={12} />
-        </button>
-        <button
-          onClick={() => onDelete(vehicle)}
-          title="Delete vehicle"
-          className="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-full transition-colors"
-        >
-          <Trash2 size={14} />
-        </button>
-      </div>
-    </div>
-
-    {/* Identity */}
-    <p className="text-xs text-gray-400 font-medium mt-4">
-      {[vehicle.make, vehicle.model, vehicle.year].filter(Boolean).join(" ") || "Details not set"}
-    </p>
-    <h3 className="text-lg font-bold text-gray-900 tracking-wide leading-snug mt-0.5 truncate">
-      {vehicle.vehicle_number}
-    </h3>
-
-    {/* Chips */}
-    <div className="flex flex-wrap gap-2 mt-3">
-      {vehicle.color && (
-        <span className="inline-flex items-center gap-1.5 bg-gray-100 text-gray-700 text-xs font-medium px-2.5 py-1 rounded-lg">
-          <Palette size={12} className="shrink-0 text-gray-400" /> {vehicle.color}
-        </span>
-      )}
-      {vehicle.current_mileage != null && (
-        <span className="inline-flex items-center gap-1.5 bg-gray-100 text-gray-700 text-xs font-medium px-2.5 py-1 rounded-lg">
-          <Gauge size={12} className="shrink-0 text-gray-400" />
-          {vehicle.current_mileage.toLocaleString()} km
-        </span>
-      )}
-      {vehicle.notes && (
-        <span
-          title={vehicle.notes}
-          className="inline-flex items-center gap-1.5 max-w-full bg-gray-100 text-gray-700 text-xs font-medium px-2.5 py-1 rounded-lg"
-        >
-          <StickyNote size={12} className="shrink-0 text-gray-400" />
-          <span className="truncate">{vehicle.notes}</span>
-        </span>
-      )}
-    </div>
-
-    {/* Footer: owner + link action */}
-    <div className="border-t border-gray-100 mt-4 pt-4 flex items-end justify-between gap-3 flex-1">
-      <div className="min-w-0">
-        {vehicle.customer_details ? (
-          <>
-            <p className="text-base font-bold text-gray-900 leading-none truncate">
-              {customerDisplayName(vehicle.customer_details)}
+  return (
+    <div className={`bg-white rounded-2xl border shadow-sm hover:shadow-lg transition-shadow overflow-hidden flex flex-col ${owed > 0 ? "border-red-200" : "border-gray-100"}`}>
+      {/* Identity */}
+      <div className="p-4 sm:p-5">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <Plate number={vehicle.vehicle_number} highlight={highlight} large />
+            <h3 className="mt-2 text-base font-bold text-gray-900 flex items-baseline min-w-0">
+              {title ? <TruncatedChip text={title} className="min-w-0" /> : <span className="text-gray-400 font-medium">Make / model not set</span>}
+              {vehicle.year && <span className="ml-1.5 font-semibold text-gray-500 shrink-0">{vehicle.year}</span>}
+            </h3>
+            <p className="text-[11px] text-gray-400">
+              {s.first_visit ? `First job ${shortDate(s.first_visit)}` : `Added ${shortDate(vehicle.created_at)}`}
+              {quiet && <span className="ml-1.5 text-amber-600 font-semibold">· Not seen for {agoText(s.last_visit).replace(" ago", "")}</span>}
             </p>
-            <div className="flex flex-wrap gap-x-3 gap-y-0.5 mt-1.5">
-              {vehicle.customer_details.phone && (
-                <span className="flex items-center gap-1 text-[11px] text-gray-500">
-                  <Phone size={10} /> {vehicle.customer_details.phone}
-                </span>
-              )}
-              {vehicle.customer_details.email && (
-                <span className="flex items-center gap-1 text-[11px] text-gray-500 truncate">
-                  <Mail size={10} className="shrink-0" /> {vehicle.customer_details.email}
-                </span>
-              )}
-              {vehicle.customer_details.address && (
-                <span className="flex items-center gap-1 text-[11px] text-gray-500 truncate">
-                  <MapPin size={10} className="shrink-0" /> {vehicle.customer_details.address}
-                </span>
-              )}
-            </div>
-          </>
-        ) : (
-          <>
-            <p className="text-sm font-semibold text-gray-400 leading-none">No owner linked</p>
-            <p className="text-[11px] text-gray-400 mt-1">Optional</p>
-          </>
+          </div>
+          <div className="flex items-center gap-1 shrink-0">
+            <button onClick={() => onHistory(vehicle)} title="Service history" className="p-1.5 text-gray-400 hover:text-amber-600 hover:bg-amber-50 rounded-full transition-colors">
+              <History size={15} />
+            </button>
+            <button onClick={() => onEdit(vehicle)} title="Edit vehicle" className="p-1.5 text-gray-400 hover:text-gray-800 hover:bg-gray-100 rounded-full transition-colors">
+              <Pencil size={14} />
+            </button>
+            <button onClick={() => onDelete(vehicle)} title="Delete vehicle" className="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-full transition-colors">
+              <Trash2 size={14} />
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-1.5 mt-3">
+          {vehicle.fuel_type && (
+            <span className={`inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md ${FUEL_TONE[vehicle.fuel_type] || "bg-gray-100 text-gray-700"}`}>
+              <Fuel size={11} /> {vehicle.fuel_type}
+            </span>
+          )}
+          {vehicle.color && (
+            <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md bg-gray-100 text-gray-700">
+              <Palette size={11} className="text-gray-400" /> {vehicle.color}
+            </span>
+          )}
+          {vehicle.current_mileage != null && (
+            <span
+              className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md bg-gray-100 text-gray-700"
+              title={vehicle.mileage_updated_at ? `Read ${shortDate(vehicle.mileage_updated_at)}` : undefined}
+            >
+              <Gauge size={11} className="text-gray-400" /> {Number(vehicle.current_mileage).toLocaleString()} km
+              {vehicle.mileage_updated_at && <span className="text-gray-400 font-medium">· {agoText(vehicle.mileage_updated_at)}</span>}
+            </span>
+          )}
+          {vehicle.chassis_number && (
+            <span className="inline-flex items-center gap-1 text-[11px] font-mono px-2 py-0.5 rounded-md bg-gray-50 text-gray-500" title="Chassis number">
+              <Hash size={11} /> {vehicle.chassis_number}
+            </span>
+          )}
+          {!vehicle.fuel_type && !vehicle.color && vehicle.current_mileage == null && !vehicle.chassis_number && (
+            <button onClick={() => onEdit(vehicle)} className="text-[11px] text-gray-400 italic hover:text-gray-700">
+              No fuel, colour or mileage recorded — add details
+            </button>
+          )}
+        </div>
+        {vehicle.notes && (
+          <p className="mt-2 text-[11px] text-gray-500 italic flex items-start gap-1.5" title={vehicle.notes}>
+            <StickyNote size={11} className="shrink-0 mt-0.5 text-gray-400" /> <TruncatedChip text={vehicle.notes} className="min-w-0" />
+          </p>
         )}
       </div>
 
-      <button
-        onClick={() => onLink(vehicle)}
-        className="flex items-center gap-1.5 bg-gray-900 hover:bg-black text-white text-xs font-bold px-4 py-2.5 rounded-full transition-colors shrink-0"
-      >
-        {vehicle.customer_details ? (
-          <>
-            <UserCheck size={13} /> Change
-          </>
-        ) : (
-          <>
-            <UserPlus size={13} /> Link
-          </>
-        )}
-      </button>
+      {/* Stats strip */}
+      <div className="grid grid-cols-4 divide-x divide-gray-100 border-y border-gray-100 bg-gray-50/60">
+        <StatCell label="Jobs" value={s.visits} />
+        <StatCell label="Spent" value={formatLKR(amount(s.spent))} sub={s.visits ? `avg ${formatLKR(amount(s.spent) / s.visits)}` : null} />
+        <StatCell label="Last job" value={agoText(s.last_visit)} sub={s.last_visit ? shortDate(s.last_visit) : null} />
+        <StatCell
+          label={owed > 0 ? "Owes" : "Driven"}
+          value={owed > 0 ? formatLKR(owed) : s.km_per_month ? `${Number(s.km_per_month).toLocaleString()} km` : "—"}
+          sub={owed > 0 ? "on its jobs" : s.km_per_month ? "a month" : "needs 2 readings"}
+          tone={owed > 0 ? "text-red-700" : "text-gray-900"}
+        />
+      </div>
+
+      {/* Owner */}
+      <div className="px-4 sm:px-5 py-3 flex items-center justify-between gap-3 mt-auto">
+        <div className="min-w-0 flex items-center gap-2.5">
+          {owner ? (
+            <>
+              <AvatarBadge name={owner.name} size="w-9 h-9" />
+              <div className="min-w-0">
+                <TruncatedChip text={customerDisplayName(owner)} className="block text-sm font-bold text-gray-900" />
+                <div className="flex flex-wrap gap-x-3 gap-y-0.5">
+                  {owner.phone && (
+                    <a href={`tel:${owner.phone}`} className="flex items-center gap-1 text-[11px] text-gray-500 hover:text-gray-800">
+                      <Phone size={10} /> {owner.phone}
+                    </a>
+                  )}
+                  {owner.email && (
+                    <span className="flex items-center gap-1 text-[11px] text-gray-500 min-w-0">
+                      <Mail size={10} className="shrink-0" /> <TruncatedChip text={owner.email} />
+                    </span>
+                  )}
+                  {owner.address && (
+                    <span className="flex items-center gap-1 text-[11px] text-gray-500 min-w-0">
+                      <MapPin size={10} className="shrink-0" /> <TruncatedChip text={owner.address} />
+                    </span>
+                  )}
+                </div>
+              </div>
+            </>
+          ) : (
+            <div>
+              <p className="text-sm font-semibold text-gray-400 flex items-center gap-1.5"><Link2Off size={13} /> No owner linked</p>
+              <p className="text-[11px] text-gray-400">Optional</p>
+            </div>
+          )}
+        </div>
+        <button
+          onClick={() => onLink(vehicle)}
+          className="flex items-center gap-1.5 bg-gray-900 hover:bg-black text-white text-xs font-bold px-3.5 py-2 rounded-full transition-colors shrink-0"
+        >
+          {owner ? <><UserCheck size={13} /> Change</> : <><UserPlus size={13} /> Link</>}
+        </button>
+      </div>
     </div>
+  );
+};
+
+const SORTS = [
+  { id: "recent", label: "Last job", fn: (a, b) => new Date(statsOf(b).last_visit || 0) - new Date(statsOf(a).last_visit || 0) },
+  { id: "spent", label: "Most spent", fn: (a, b) => amount(statsOf(b).spent) - amount(statsOf(a).spent) },
+  { id: "visits", label: "Most jobs", fn: (a, b) => statsOf(b).visits - statsOf(a).visits },
+  { id: "mileage", label: "Highest mileage", fn: (a, b) => (b.current_mileage || 0) - (a.current_mileage || 0) },
+  { id: "added", label: "Newest added", fn: (a, b) => new Date(b.created_at) - new Date(a.created_at) },
+  { id: "plate", label: "Plate A–Z", fn: (a, b) => (a.vehicle_number || "").localeCompare(b.vehicle_number || "") },
+];
+const FILTERS = [
+  { id: "all", label: "All", test: () => true },
+  { id: "unlinked", label: "No owner", test: (v) => !v.customer_details },
+  { id: "owes", label: "Owes money", test: (v) => amount(statsOf(v).owed) > 0 },
+  { id: "never", label: "No jobs yet", test: (v) => statsOf(v).visits === 0 },
+  { id: "inactive", label: "Not seen 6+ months", test: (v) => statsOf(v).visits > 0 && daysAgo(statsOf(v).last_visit) > 180 },
+  { id: "incomplete", label: "Missing details", test: (v) => !v.make || !v.model || !v.fuel_type },
+];
+
+// Counted breakdown (make, fuel) with a bar per row.
+const Breakdown = ({ title, rows, total, onPick, picked }) => (
+  <div className="bg-white rounded-2xl border border-gray-200 p-4 shadow-sm">
+    <p className="text-[11px] font-bold text-gray-400 uppercase tracking-wider mb-2">{title}</p>
+    {rows.length === 0 ? (
+      <p className="text-xs text-gray-400">Nothing recorded yet.</p>
+    ) : (
+      <div className="space-y-1.5">
+        {rows.map(([label, count]) => (
+          <button
+            key={label}
+            type="button"
+            onClick={() => onPick(picked === label ? "" : label)}
+            className={`w-full text-left grid grid-cols-[minmax(0,7rem)_1fr_2rem] items-center gap-2 text-xs rounded-md px-1 py-0.5 ${picked === label ? "bg-gray-900 text-white" : "hover:bg-gray-50"}`}
+            title={`Show only ${label}`}
+          >
+            <TruncatedChip text={label} className="font-semibold" />
+            <span className={`h-2 rounded-full overflow-hidden ${picked === label ? "bg-white/20" : "bg-gray-100"}`}>
+              <span className={`block h-full rounded-full ${picked === label ? "bg-white" : "bg-red-500"}`} style={{ width: `${(count / total) * 100}%` }} />
+            </span>
+            <span className={`text-right font-bold ${picked === label ? "" : "text-gray-600"}`}>{count}</span>
+          </button>
+        ))}
+      </div>
+    )}
   </div>
 );
+
+const countBy = (items, keyOf, limit = 6) => {
+  const map = new Map();
+  items.forEach((x) => {
+    const k = keyOf(x);
+    if (k) map.set(k, (map.get(k) || 0) + 1);
+  });
+  return [...map.entries()].sort((a, b) => b[1] - a[1]).slice(0, limit);
+};
 
 const VehicleRegistryPage = () => {
   const location = useLocation();
   const [vehicles, setVehicles] = useState([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState(location.state?.search || "");
+  const [sortId, setSortId] = useState("recent");
+  const [filterId, setFilterId] = useState("all");
+  const [makeFilter, setMakeFilter] = useState("");
+  const [fuelFilter, setFuelFilter] = useState("");
   const [alertInfo, setAlertInfo] = useState({ type: "", message: "" });
   const [showAddModal, setShowAddModal] = useState(false);
   const [editVehicle, setEditVehicle] = useState(null);
@@ -574,7 +654,36 @@ const VehicleRegistryPage = () => {
     setDeleteTarget(null);
   };
 
-  const linkedCount = vehicles.filter((v) => v.customer_details).length;
+  const summary = useMemo(() => {
+    const linked = vehicles.filter((v) => v.customer_details).length;
+    const recent = vehicles.filter((v) => {
+      const d = daysAgo(statsOf(v).last_visit);
+      return d !== null && d <= 30;
+    }).length;
+    const spent = vehicles.reduce((a, v) => a + amount(statsOf(v).spent), 0);
+    const jobs = vehicles.reduce((a, v) => a + statsOf(v).visits, 0);
+    const owing = vehicles.filter((v) => amount(statsOf(v).owed) > 0);
+    const owed = owing.reduce((a, v) => a + amount(statsOf(v).owed), 0);
+    const kms = vehicles.map((v) => statsOf(v).km_per_month).filter(Boolean);
+    const avgKm = kms.length ? Math.round(kms.reduce((a, k) => a + k, 0) / kms.length) : null;
+    return { linked, recent, spent, jobs, owing: owing.length, owed, avgKm, kmCount: kms.length };
+  }, [vehicles]);
+
+  const makes = useMemo(() => countBy(vehicles, (v) => (v.make || "").trim()), [vehicles]);
+  const fuels = useMemo(() => countBy(vehicles, (v) => v.fuel_type), [vehicles]);
+
+  const sort = SORTS.find((x) => x.id === sortId) || SORTS[0];
+  const filter = FILTERS.find((x) => x.id === filterId) || FILTERS[0];
+  const visible = useMemo(
+    () =>
+      vehicles
+        .filter(filter.test)
+        .filter((v) => !makeFilter || (v.make || "").trim() === makeFilter)
+        .filter((v) => !fuelFilter || v.fuel_type === fuelFilter)
+        .sort(sort.fn),
+    [vehicles, filter, sort, makeFilter, fuelFilter]
+  );
+  const term = searchTerm.trim().toLowerCase();
 
   return (
     <div className="min-h-screen bg-gray-50 p-4 md:p-6">
@@ -597,50 +706,94 @@ const VehicleRegistryPage = () => {
             <div className="p-2 bg-red-50 rounded-xl"><Car size={22} className="text-red-600" /></div>
             Vehicles
           </h1>
-          <p className="text-sm text-gray-500 mt-1 ml-1">Registered vehicles (plate/make/model) — independent of any customer</p>
+          <p className="text-sm text-gray-500 mt-1 ml-1">Registered vehicles, their jobs, mileage and owners</p>
         </div>
         <button onClick={() => setShowAddModal(true)} className="flex items-center gap-2 bg-gray-900 text-white px-5 py-2.5 rounded-xl font-bold text-sm hover:bg-gray-800 active:scale-95 transition-all shadow-md">
           <Plus size={16} /> Add Vehicle
         </button>
       </div>
 
-      <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 mb-6">
-        <div className="bg-white rounded-2xl border border-gray-200 p-4 shadow-sm">
-          <p className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-1">Total Vehicles</p>
-          <p className="text-3xl font-extrabold text-gray-900">{vehicles.length}</p>
-        </div>
-        <div className="bg-white rounded-2xl border border-gray-200 p-4 shadow-sm">
-          <p className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-1">Linked to Customer</p>
-          <p className="text-3xl font-extrabold text-gray-900">{linkedCount}</p>
-        </div>
-        <div className="bg-white rounded-2xl border border-gray-200 p-4 shadow-sm col-span-2 sm:col-span-1">
-          <p className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-1">Unlinked</p>
-          <p className="text-3xl font-extrabold text-gray-900">{vehicles.length - linkedCount}</p>
-        </div>
-      </div>
-
-      <div className="relative mb-5">
-        <Search className="absolute left-3.5 top-3 text-gray-400" size={18} />
-        <input
-          type="text"
-          placeholder="Search by plate, make, model, or customer..."
-          value={searchTerm}
-          onChange={(e) => setSearchTerm(e.target.value)}
-          className="w-full pl-10 pr-4 py-2.5 bg-white border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-red-500 shadow-sm"
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 mb-3">
+        <SummaryTile
+          icon={Car}
+          label="Vehicles"
+          value={vehicles.length}
+          sub={`${summary.linked} with an owner · ${vehicles.length - summary.linked} without`}
+          tone="bg-red-50 text-red-600"
+        />
+        <SummaryTile icon={Wrench} label="In last 30 days" value={summary.recent} sub="vehicles with a job" tone="bg-blue-50 text-blue-600" />
+        <SummaryTile
+          icon={Wallet}
+          label="Total spent"
+          value={formatLKR(summary.spent)}
+          sub={summary.jobs ? `${summary.jobs} jobs · avg ${formatLKR(summary.spent / summary.jobs)}` : "No jobs yet"}
+          tone="bg-emerald-50 text-emerald-600"
+        />
+        <SummaryTile
+          icon={AlertCircle}
+          label="Owed on jobs"
+          value={formatLKR(summary.owed)}
+          sub={summary.owing ? `${summary.owing} vehicle${summary.owing === 1 ? "" : "s"} · tap to show` : "Nothing outstanding"}
+          tone="bg-amber-50 text-amber-600"
+          onClick={summary.owing ? () => setFilterId(filterId === "owes" ? "all" : "owes") : undefined}
+          active={filterId === "owes"}
+        />
+        <SummaryTile
+          icon={Gauge}
+          label="Avg driven"
+          value={summary.avgKm ? `${summary.avgKm.toLocaleString()} km` : "—"}
+          sub={summary.avgKm ? `a month · from ${summary.kmCount} vehicle${summary.kmCount === 1 ? "" : "s"}` : "Record mileage at jobs"}
+          tone="bg-purple-50 text-purple-600"
         />
       </div>
 
-      {loading ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">{Array.from({ length: 4 }).map((_, i) => <div key={i} className="bg-white rounded-2xl border border-gray-200 p-5 animate-pulse h-32" />)}</div>
-      ) : vehicles.length === 0 ? (
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-6">
+        <Breakdown title="Top makes" rows={makes} total={vehicles.length || 1} onPick={setMakeFilter} picked={makeFilter} />
+        <Breakdown title="Fuel type" rows={fuels} total={vehicles.length || 1} onPick={setFuelFilter} picked={fuelFilter} />
+      </div>
+
+      <div className="flex flex-col md:flex-row gap-3 mb-3">
+        <div className="relative flex-1">
+          <Search className="absolute left-3.5 top-3 text-gray-400" size={18} />
+          <input
+            type="text"
+            placeholder="Search by plate, make, model, or customer..."
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            className="w-full pl-10 pr-4 py-2.5 bg-white border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-red-500 shadow-sm"
+          />
+        </div>
+        <label className="flex items-center gap-2 bg-white border border-gray-200 rounded-xl px-3 shadow-sm text-sm">
+          <ArrowUpDown size={15} className="text-gray-400" />
+          <span className="text-gray-500 whitespace-nowrap">Sort</span>
+          <select value={sortId} onChange={(e) => setSortId(e.target.value)} className="py-2.5 bg-transparent font-semibold text-gray-800 outline-none">
+            {SORTS.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}
+          </select>
+        </label>
+      </div>
+      <div className="flex flex-wrap items-center gap-2 mb-5">
+        <FilterChips filters={FILTERS} items={vehicles} value={filterId} onChange={setFilterId} />
+        {(makeFilter || fuelFilter) && (
+          <button
+            onClick={() => { setMakeFilter(""); setFuelFilter(""); }}
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-bold bg-red-50 text-red-700 border border-red-200 hover:bg-red-100"
+          >
+            {[makeFilter, fuelFilter].filter(Boolean).join(" · ")} <X size={12} />
+          </button>
+        )}
+      </div>
+
+      {loading && vehicles.length === 0 ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">{Array.from({ length: 6 }).map((_, i) => <div key={i} className="bg-white rounded-2xl border border-gray-200 p-5 animate-pulse h-64" />)}</div>
+      ) : visible.length === 0 ? (
         <div className="text-center py-20 text-gray-400">
           <div className="w-20 h-20 bg-gray-100 rounded-full flex items-center justify-center mx-auto mb-4"><Car size={32} className="opacity-40" /></div>
           <p className="text-lg font-semibold text-gray-500">No vehicles found</p>
-          <p className="text-sm mt-1">Add your first vehicle using the button above</p>
+          <p className="text-sm mt-1">{vehicles.length ? "Nothing matches these filters." : "Add your first vehicle using the button above"}</p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {vehicles.map((v) => (
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 items-stretch">
+          {visible.map((v) => (
             <VehicleCard
               key={v.id}
               vehicle={v}
@@ -648,6 +801,7 @@ const VehicleRegistryPage = () => {
               onDelete={setDeleteTarget}
               onLink={setLinkVehicle}
               onHistory={setHistoryVehicle}
+              highlight={!!term && v.vehicle_number?.toLowerCase().includes(term)}
             />
           ))}
         </div>

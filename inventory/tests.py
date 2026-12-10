@@ -4831,3 +4831,110 @@ class ReportProfitSplitTest(OutsidePartSaleTest):
             self.assertEqual(Decimal(str(r['labor_profit'])), Decimal('4000'), name)
             self.assertEqual(Decimal(str(r['parts_profit'])) + Decimal(str(r['labor_profit'])),
                              Decimal(str(r['today_profit'])), name)
+
+
+class ReverseRedoKeepsInvoiceNumberTest(OutsidePartSaleTest):
+    """Reverse & Redo: the redone sale comes back under the original id."""
+
+    def test_redo_reuses_original_id(self):
+        sale_id = self._sell().data['id']
+        self.client.post(reverse('reverse_sale', args=[sale_id]))
+        cart = ActiveCart.objects.get()
+        self.assertEqual(str(cart.original_sale_id), sale_id)
+
+        # The POS syncs the cart back (with the id) before checking out.
+        res = self.client.post(reverse('sync_active_carts'), [{
+            'id': cart.id, 'items': cart.items, 'original_sale_id': sale_id,
+        }], format='json')
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(str(ActiveCart.objects.get().original_sale_id), sale_id)
+
+        redo = self.client.post(reverse('create_sale'), {
+            'customer_name': 'Walk-in', 'original_sale_id': sale_id,
+            'items': [{"item_type": "PART", "part_id": str(self.part.id), "quantity": 1, "unit_price": 800}],
+        }, format='json')
+        self.assertEqual(redo.status_code, status.HTTP_201_CREATED, redo.data)
+        self.assertEqual(redo.data['id'], sale_id)
+
+    def test_taken_or_bad_id_gets_a_new_one(self):
+        existing = self._sell().data['id']
+        for original in (existing, 'not-a-uuid'):
+            res = self.client.post(reverse('create_sale'), {
+                'customer_name': 'Walk-in', 'original_sale_id': original,
+                'items': [{"item_type": "PART", "part_id": str(self.part.id), "quantity": 1, "unit_price": 800}],
+            }, format='json')
+            self.assertEqual(res.status_code, status.HTTP_201_CREATED, res.data)
+            self.assertNotEqual(res.data['id'], existing)
+
+
+class CustomerListStatsTest(TestCase):
+    """The customer list carries visits / spend / owed per customer and plate."""
+
+    def setUp(self):
+        self.client = APIClient()
+        self.user = User.objects.create_user(username="statsuser", password="password")
+        self.client.force_authenticate(user=self.user)
+        self.customer = Customer.objects.create(name="Kamal Perera", phone="0771234567")
+        self.car = CustomerVehicle.objects.create(customer=self.customer, vehicle_number="CAB-1234")
+        CustomerVehicle.objects.create(customer=self.customer, vehicle_number="KT-9999")
+        Customer.objects.create(name="Nobody Yet")
+
+        def sale(total, paid, payment_status='PAID', plate="CAB-1234", status_='COMPLETED'):
+            return Sale.objects.create(customer=self.customer, customer_name="Kamal", vehicle_number=plate,
+                                       total_amount=total, amount_paid=paid, payment_status=payment_status, status=status_)
+        sale(5000, 5000)
+        sale(3000, 1000, 'PARTIAL', plate="cab-1234")   # lower-case plate still counts
+        sale(2000, 0, 'CREDIT', plate="")
+        sale(9999, 9999, status_='CANCELLED')            # ignored
+
+    def test_stats(self):
+        res = self.client.get(reverse('get_customers'))
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        by_name = {c['name']: c for c in res.data}
+        stats = by_name['Kamal Perera']['stats']
+        self.assertEqual(stats['visits'], 3)
+        self.assertEqual(Decimal(str(stats['spent'])), Decimal('10000'))
+        self.assertEqual(Decimal(str(stats['owed'])), Decimal('4000'))
+        self.assertEqual(by_name['Kamal Perera']['total_sales'], 3)
+
+        vehicles = {v['vehicle_number']: v['stats'] for v in by_name['Kamal Perera']['vehicles']}
+        self.assertEqual(vehicles['CAB-1234']['visits'], 2)
+        self.assertEqual(Decimal(str(vehicles['CAB-1234']['spent'])), Decimal('8000'))
+        self.assertEqual(vehicles['KT-9999']['visits'], 0)
+
+        self.assertEqual(by_name['Nobody Yet']['stats']['visits'], 0)
+        self.assertIsNone(by_name['Nobody Yet']['stats']['last_visit'])
+
+    def test_search_does_not_inflate_stats(self):
+        res = self.client.get(reverse('get_customers'), {'search': 'CAB'})
+        self.assertEqual(len(res.data), 1)
+        self.assertEqual(Decimal(str(res.data[0]['stats']['spent'])), Decimal('10000'))
+
+
+class VehicleRegistryStatsTest(TestCase):
+    """The vehicle registry carries per-plate visits, spend and km/month."""
+
+    def setUp(self):
+        self.client = APIClient()
+        self.user = User.objects.create_user(username="vstats", password="password")
+        self.client.force_authenticate(user=self.user)
+        CustomerVehicle.objects.create(vehicle_number="CAB-1234")
+        CustomerVehicle.objects.create(vehicle_number="NEW-0001")
+        now = timezone.now()
+        Sale.objects.create(customer_name="A", vehicle_number="CAB-1234", total_amount=4000, amount_paid=4000,
+                            mileage=50000, created_at=now - timedelta(days=61))
+        Sale.objects.create(customer_name="A", vehicle_number="cab-1234", total_amount=6000, amount_paid=1000,
+                            payment_status='PARTIAL', mileage=52000, created_at=now)
+
+    def test_stats(self):
+        res = self.client.get(reverse('get_customer_vehicles'))
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        stats = {v['vehicle_number']: v['stats'] for v in res.data}
+        cab = stats['CAB-1234']
+        self.assertEqual(cab['visits'], 2)
+        self.assertEqual(Decimal(str(cab['spent'])), Decimal('10000'))
+        self.assertEqual(Decimal(str(cab['owed'])), Decimal('5000'))
+        # 2,000 km over 61 days ≈ 998 km a month.
+        self.assertAlmostEqual(cab['km_per_month'], 998, delta=5)
+        self.assertEqual(stats['NEW-0001']['visits'], 0)
+        self.assertIsNone(stats['NEW-0001']['km_per_month'])

@@ -11,7 +11,7 @@ from django.utils.dateparse import parse_date, parse_datetime
 from datetime import date, datetime, timedelta
 from django.db.models.functions import TruncDate, Coalesce, Replace, Upper
 from rest_framework import status
-from django.db.models import Sum, F, Value, DecimalField
+from django.db.models import Sum, F, Value, DecimalField, Count, Min, Max
 from .models import InterchangeGroup, Part, Supplier, Sale, SaleItem, ActiveCart, Employee, Attendance, Payroll, Holiday, RestockRecord, Customer, CustomerVehicle, Estimate, RepairService, VehicleInspection, INSPECTION_NUMBER_START, PurchaseOrder, PurchaseOrderItem, SupplierInvoice, SupplierCheque, ChequeAllocation, ChequeBank, ChequeBook
 from .serializers import PartSerializer, SupplierSerializer, SaleSerializer, PartMinimalSerializer, ActiveCartSerializer, EmployeeSerializer, AttendanceSerializer, PayrollSerializer, HolidaySerializer, RestockEntrySerializer, RestockRecordSerializer, CustomerSerializer, CustomerVehicleSerializer, EstimateSerializer, RepairServiceSerializer, VehicleInspectionSerializer, build_vehicle_registry_context, PurchaseOrderSerializer, SupplierInvoiceSerializer, SupplierChequeSerializer, ChequeBankSerializer, ChequeBookSerializer, invoice_payment_info
 from decimal import Decimal, InvalidOperation
@@ -58,8 +58,65 @@ def get_customers(request):
             Q(phone__icontains=search) |
             Q(vehicles__vehicle_number__icontains=search)
         ).distinct()
-    serializer = CustomerSerializer(qs, many=True)
+    customers = list(qs)
+    serializer = CustomerSerializer(customers, many=True, context=customer_sale_stats(customers))
     return Response(serializer.data)
+
+
+def _sale_stats_rows(sales, key):
+    """Completed-sale stats grouped by `key`: visits, total spent, still owed
+    (credit / part-paid balances), first and last visit."""
+    rows = (sales.filter(status='COMPLETED')
+            .values(key)
+            .annotate(
+                visits=Count('id'),
+                spent=Coalesce(Sum('total_amount'), Value(Decimal('0')), output_field=DecimalField(max_digits=14, decimal_places=2)),
+                owed=Coalesce(
+                    Sum(F('total_amount') - F('amount_paid'), filter=Q(payment_status__in=('PARTIAL', 'CREDIT'))),
+                    Value(Decimal('0')), output_field=DecimalField(max_digits=14, decimal_places=2),
+                ),
+                first_visit=Min('created_at'),
+                last_visit=Max('created_at'),
+                # Odometer readings taken at the jobs, for how far it's driven.
+                low_km=Min('mileage'),
+                high_km=Max('mileage'),
+                low_km_at=Min('created_at', filter=Q(mileage__isnull=False)),
+                high_km_at=Max('created_at', filter=Q(mileage__isnull=False)),
+            ))
+    return {
+        row[key]: {
+            'visits': row['visits'], 'spent': row['spent'], 'owed': max(row['owed'], Decimal('0')),
+            'first_visit': row['first_visit'], 'last_visit': row['last_visit'],
+            'km_per_month': _km_per_month(row),
+        }
+        for row in rows
+    }
+
+
+def _km_per_month(row):
+    """Average distance driven per month between the first and last odometer
+    reading taken at a job — None until two readings at least two weeks apart."""
+    if row['low_km'] is None or row['high_km'] is None or not row['low_km_at'] or not row['high_km_at']:
+        return None
+    days = (row['high_km_at'] - row['low_km_at']).days
+    if days < 14 or row['high_km'] <= row['low_km']:
+        return None
+    return round((row['high_km'] - row['low_km']) / (days / 30.44))
+
+
+def customer_sale_stats(customers):
+    """Serializer context with per-customer and per-plate sale stats for a
+    list of customers — two grouped queries however long the list is.
+    Vehicles are matched by plate because a sale only stores it as text."""
+    ids = [c.pk for c in customers]
+    plates = {(v.vehicle_number or '').upper() for c in customers for v in c.vehicles.all()}
+    plates.discard('')
+    return {
+        'customer_stats': _sale_stats_rows(Sale.objects.filter(customer_id__in=ids), 'customer_id'),
+        'vehicle_stats': _sale_stats_rows(
+            Sale.objects.annotate(plate=Upper('vehicle_number')).filter(plate__in=plates), 'plate'
+        ) if plates else {},
+    }
 
 
 
@@ -128,7 +185,12 @@ def get_customer_vehicles(request):
             Q(customer__name__icontains=search) |
             Q(customer__phone__icontains=search)
         )
-    return Response(CustomerVehicleSerializer(qs, many=True).data)
+    vehicles = list(qs)
+    plates = {(v.vehicle_number or '').upper() for v in vehicles} - {''}
+    context = {'vehicle_stats': _sale_stats_rows(
+        Sale.objects.annotate(plate=Upper('vehicle_number')).filter(plate__in=plates), 'plate'
+    ) if plates else {}}
+    return Response(CustomerVehicleSerializer(vehicles, many=True, context=context).data)
 
 
 @api_view(['POST'])
@@ -1385,8 +1447,21 @@ def create_sale(request):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
+    # A redone sale keeps the id — and so the invoice number — it had before
+    # it was reversed, as long as nothing else has taken it since.
+    reuse_id = None
+    raw_original = data.get('original_sale_id')
+    if raw_original:
+        try:
+            candidate = uuid.UUID(str(raw_original))
+        except (ValueError, TypeError, AttributeError):
+            candidate = None
+        if candidate and not Sale.objects.filter(pk=candidate).exists():
+            reuse_id = candidate
+
     # 3. Create the Sale Record
     sale = Sale.objects.create(
+        **({'id': reuse_id} if reuse_id else {}),
         customer_name=customer_name,
         vehicle_number=vehicle_number,
         customer_id=customer_id,
@@ -1615,6 +1690,7 @@ def reverse_sale(request, pk):
         payment_mode=payment_mode,
         partial_amount_paid=partial_amount_paid,
         credit_note=(sale.credit_note or '') if payment_mode != 'PAID' else '',
+        original_sale_id=sale.id,
     )
 
     sale.delete()
@@ -3097,6 +3173,7 @@ def sync_active_carts(request):
                 'payment_mode': cart.get('payment_mode') or 'PAID',
                 'partial_amount_paid': cart.get('partial_amount_paid', ''),
                 'credit_note': cart.get('credit_note', ''),
+                'original_sale_id': cart.get('original_sale_id') or None,
             }
         )
 

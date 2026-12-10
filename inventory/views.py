@@ -1332,6 +1332,24 @@ def create_sale(request):
             total_amount += (unit_price - discount) * quantity
             continue
 
+        if item_type == 'OUTSIDE':
+            # A part bought in for this job: not in the catalogue, so no stock
+            # to check — just a name and what it cost the shop.
+            if not str(item.get('description', '')).strip():
+                return Response({"error": "An outside part is missing its name."}, status=status.HTTP_400_BAD_REQUEST)
+            raw_cost = item.get('unit_cost')
+            try:
+                item['unit_cost'] = Decimal(str(raw_cost)) if raw_cost not in (None, '') else Decimal('0')
+            except (InvalidOperation, TypeError, ValueError):
+                return Response({"error": "An outside part's buy price is not a valid amount."}, status=status.HTTP_400_BAD_REQUEST)
+            if item['unit_cost'] < 0:
+                return Response({"error": "An outside part's buy price can't be negative."}, status=status.HTTP_400_BAD_REQUEST)
+            unit_price = float(item['unit_price'])
+            discount = float(item.get('discount', 0))
+            quantity = int(item.get('quantity', 1))
+            total_amount += (unit_price - discount) * quantity
+            continue
+
         try:
             part = Part.objects.get(id=item['part_id'])
             if part.stock_qty < item['quantity']:
@@ -1410,6 +1428,18 @@ def create_sale(request):
                 unit_price=item['unit_price'],
                 unit_cost=item['unit_cost'],
                 discount=item.get('discount', 0),
+            )
+            continue
+        if item_type == 'OUTSIDE':
+            SaleItem.objects.create(
+                sale=sale,
+                item_type='OUTSIDE',
+                description=str(item.get('description', '')).strip(),
+                quantity=item.get('quantity', 1),
+                unit_price=item['unit_price'],
+                unit_cost=item['unit_cost'],
+                discount=item.get('discount', 0),
+                warranty_period_months=item.get('warranty', 0) or 0,
             )
             continue
 
@@ -1527,6 +1557,20 @@ def reverse_sale(request, pk):
                 'quantity': item.quantity,
                 'discountAmount': discount,
                 'discountPercentInput': str(percent) if discount else "",
+            })
+            continue
+
+        if item.item_type == 'OUTSIDE' or item.part_id is None:
+            cart_items.append({
+                'id': f"outside_{uuid.uuid4().hex}",
+                'item_type': 'OUTSIDE',
+                'name': item.description,
+                'sell_price': unit_price,
+                'buy_price': float(item.unit_cost or 0),
+                'quantity': item.quantity,
+                'discountAmount': discount,
+                'discountPercentInput': str(percent) if discount else "",
+                'warranty': item.warranty_period_months,
             })
             continue
 
@@ -2255,12 +2299,14 @@ def _sales_summary(start, end):
         sale_profit = zero
         sale_items = []
         for item in sale.items.all():
-            is_labor = item.item_type == 'LABOR' or item.part_id is None
+            is_labor = item.item_type == 'LABOR'
+            # Bought in for the job: a part for the maths, but no catalogue row.
+            is_outside = not is_labor and item.part_id is None
             buy_price = item.cost_price or zero
             line_total = item.total_price
             line_profit = (item.unit_price - item.discount - buy_price) * item.quantity
             line_discount = item.discount * item.quantity
-            raised = not is_labor and item.list_price is not None and item.unit_price > item.list_price
+            raised = not is_labor and not is_outside and item.list_price is not None and item.unit_price > item.list_price
 
             sale_profit += line_profit
             t["discount_total"] += line_discount
@@ -2278,10 +2324,10 @@ def _sales_summary(start, end):
                 "sale_id": str(sale.id),
                 "time": local.strftime('%H:%M'),
                 "vehicle_number": sale.vehicle_number or "",
-                "item_type": 'LABOR' if is_labor else 'PART',
-                "part_id": None if is_labor else str(item.part_id),
-                "part_name": item.description if is_labor else item.part.name,
-                "part_number": "" if is_labor else item.part.part_number,
+                "item_type": 'LABOR' if is_labor else 'OUTSIDE' if is_outside else 'PART',
+                "part_id": None if (is_labor or is_outside) else str(item.part_id),
+                "part_name": item.description if (is_labor or is_outside) else item.part.name,
+                "part_number": "" if (is_labor or is_outside) else item.part.part_number,
                 "unit_price": item.unit_price,
                 "list_price": item.list_price,
                 "price_raised": raised,
@@ -2323,6 +2369,10 @@ def _sales_summary(start, end):
         "parts_revenue": t["parts_revenue"],
         "labor_revenue": t["labor_revenue"],
         "labor_cost": t["labor_cost"],
+        # Gross profit split by where it came from: parts (stocked and
+        # outside) after their cost, and labour after any outside repair cost.
+        "parts_profit": t["parts_revenue"] - cogs,
+        "labor_profit": t["labor_revenue"] - t["labor_cost"],
         "discount_total": t["discount_total"],
         "collected": t["collected"],
         "balance_due": max(revenue - t["collected"], zero),
@@ -2543,10 +2593,15 @@ def monthly_report(request):
     # Best sellers by quantity; labour is one line on its own.
     parts = {}
     for row in items:
-        if row["item_type"] != 'PART':
+        if row["item_type"] == 'PART':
+            key, number = row["part_id"], row["part_number"]
+        elif row["item_type"] == 'OUTSIDE':
+            # Not in the catalogue: the same part bought in twice is matched by name.
+            key, number = f"outside:{normalize_repair_description(row['part_name'])}", "Outside part"
+        else:
             continue
-        p = parts.setdefault(row["part_id"], {
-            "part_id": row["part_id"], "part_name": row["part_name"], "part_number": row["part_number"],
+        p = parts.setdefault(key, {
+            "part_id": row["part_id"], "part_name": row["part_name"], "part_number": number,
             "quantity": 0, "revenue": zero, "profit": zero,
         })
         p["quantity"] += row["quantity"]
@@ -3227,6 +3282,9 @@ def mark_attendance_sheet(request):
         return Response({"error": "A valid date (YYYY-MM-DD) is required."}, status=status.HTTP_400_BAD_REQUEST)
 
     saved = []
+    now = timezone.now()
+    in_future = target_date > timezone.localdate()
+    existing = {a.employee_id: a for a in Attendance.objects.filter(date=target_date)}
     for item in request.data.get('attendances', []):
         emp_id = item.get('employee')
         if not emp_id:
@@ -3253,11 +3311,103 @@ def mark_attendance_sheet(request):
                 'is_paid': bool(item.get('is_paid', False)),
             }
         defaults['notes'] = item.get('notes', '') or ''
+        # Leave marked before the day is "booked earlier"; it stays booked
+        # while it's edited later, and stops being leave if marked present.
+        try:
+            before = existing.get(int(emp_id))
+        except (TypeError, ValueError):
+            before = None
+        if status_val == 'PRESENT':
+            defaults['booked_at'] = None
+        elif before is not None and before.booked_at:
+            defaults['booked_at'] = before.booked_at
+        else:
+            defaults['booked_at'] = now if in_future else None
 
         att, _ = Attendance.objects.update_or_create(employee_id=emp_id, date=target_date, defaults=defaults)
         saved.append(att)
 
     return Response({"saved": AttendanceSerializer(saved, many=True).data})
+
+
+_MAX_LEAVE_DAYS = 366
+
+
+@api_view(['POST'])
+@transaction.atomic
+def book_leave(request):
+    """
+    Book leave an employee asked for ahead of time, over a date range, so
+    those days are already marked and don't need attendance on the day.
+
+    Body: { employee, start_date, end_date (default start_date),
+            status: ABSENT (full day) | HALF_DAY | SHORT_LEAVE,
+            leave_reason, is_paid, notes }
+
+    Marks only the employee's own working days: days off, holidays and days
+    before they joined are skipped, and so is any day that's already marked,
+    so booking never overwrites attendance (change those from the calendar).
+    Booked leave is "informed" — they told us beforehand — and days still to
+    come are stamped booked_at ("booked earlier").
+    Returns { saved: [...marks], skipped: [{ date, reason }] }.
+    """
+    data = request.data
+    employee = Employee.objects.filter(pk=data.get('employee')).first()
+    if employee is None:
+        return Response({"error": "Choose an employee."}, status=status.HTTP_400_BAD_REQUEST)
+
+    start = _parse_iso_date(data.get('start_date'))
+    end = _parse_iso_date(data.get('end_date')) if data.get('end_date') else start
+    if not start or not end:
+        return Response({"error": "Valid dates (YYYY-MM-DD) are required."}, status=status.HTTP_400_BAD_REQUEST)
+    if end < start:
+        return Response({"error": "The last day can't be before the first day."}, status=status.HTTP_400_BAD_REQUEST)
+    if (end - start).days + 1 > _MAX_LEAVE_DAYS:
+        return Response({"error": "Leave can be booked for at most a year at a time."}, status=status.HTTP_400_BAD_REQUEST)
+
+    status_val = data.get('status') or 'ABSENT'
+    if status_val not in _ATTENDANCE_STATUSES or status_val == 'PRESENT':
+        return Response({"error": "Leave must be a full day, half day or short leave."}, status=status.HTTP_400_BAD_REQUEST)
+    reason = data.get('leave_reason') or ''
+    if reason and reason not in _LEAVE_REASONS:
+        return Response({"error": f"Unknown leave reason '{reason}'."}, status=status.HTTP_400_BAD_REQUEST)
+
+    holidays = set(Holiday.objects.filter(date__range=(start, end)).values_list('date', flat=True))
+    marked = set(
+        Attendance.objects.filter(employee=employee, date__range=(start, end)).values_list('date', flat=True)
+    )
+    working_days = employee.working_days or []
+
+    saved, skipped = [], []
+    booked_at = timezone.now()
+    today = timezone.localdate()
+    day = start
+    while day <= end:
+        why = None
+        if employee.date_joined and day < employee.date_joined:
+            why = "before they joined"
+        elif day.strftime('%A') not in working_days:
+            why = "day off"
+        elif day in holidays:
+            why = "holiday"
+        elif day in marked:
+            why = "already marked"
+        if why:
+            skipped.append({"date": day.isoformat(), "reason": why})
+        else:
+            saved.append(Attendance.objects.create(
+                employee=employee, date=day, status=status_val, leave_reason=reason,
+                informed=True, is_paid=bool(data.get('is_paid', False)),
+                notes=str(data.get('notes') or '').strip(),
+                # Only days still to come count as booked earlier.
+                booked_at=booked_at if day > today else None,
+            ))
+        day += timedelta(days=1)
+
+    return Response(
+        {"saved": AttendanceSerializer(saved, many=True).data, "skipped": skipped},
+        status=status.HTTP_201_CREATED if saved else status.HTTP_200_OK,
+    )
 
 
 @api_view(['GET'])

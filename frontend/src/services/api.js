@@ -230,6 +230,9 @@ export const fetchEmployeeAttendance = async (empId, month, year) =>
 // --- ATTENDANCE SERVICES ---
 export const fetchAttendanceSheet = async (date) => (await API.get("/attendance/", { params: { date } })).data;
 export const markAttendanceSheet = async (data) => (await API.post("/attendance/mark/", data)).data;
+// Leave asked for in advance, over a date range: { employee, start_date,
+// end_date, status, leave_reason, is_paid, notes } -> { saved, skipped }.
+export const bookLeave = async (data) => (await API.post("/attendance/leave/", data)).data;
 export const fetchAttendanceMonth = async (month, year) =>
   (await API.get("/attendance/month/", { params: { month, year } })).data;
 

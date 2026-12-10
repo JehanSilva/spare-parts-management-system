@@ -31,6 +31,9 @@ export const minPriceToPercent = (sellValue, minValue) => {
 };
 
 export const sellFromMarkup = (cost, markup) => (cost * (1 + markup / 100)).toFixed(2);
+// Selling price that leaves `margin`% of it as profit. "" when it can't
+// (a 100%+ margin has no price).
+export const sellFromMargin = (cost, margin) => (margin < 100 ? (cost / (1 - margin / 100)).toFixed(2) : "");
 export const costFromDiscount = (sell, discount) => (sell * (1 - discount / 100)).toFixed(2);
 export const minFromMaxDiscount = (sell, discount) => (sell * (1 - Math.min(discount, 100) / 100)).toFixed(2);
 

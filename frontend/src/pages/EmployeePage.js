@@ -6,6 +6,7 @@ import {
   deleteEmployee,
   fetchAttendanceSheet,
   markAttendanceSheet,
+  bookLeave,
   fetchAttendanceMonth,
   fetchPayroll,
   generatePayrollDrafts,
@@ -40,6 +41,7 @@ import {
   Moon,
   CheckCheck,
   X,
+  CalendarPlus,
 } from "lucide-react";
 import { useReactToPrint } from "react-to-print";
 import { shopNowLocal, shopToday } from "../services/clock";
@@ -163,7 +165,9 @@ const YesNo = ({ label, value, onChange, yesTone = "bg-green-600 border-green-60
 // Status buttons, plus reason / informed / paid / note for anything but
 // Present. Every change is handed to onSave straight away. hideStatus drops
 // the status buttons for places that already show them (the daily sheet row).
-const AttendanceEditor = ({ attendance, onSave, onClear, disabled, hideStatus = false }) => {
+// `future`: a day that hasn't come yet — only leave can be booked (nobody is
+// present in advance), and new leave counts as informed since they asked.
+const AttendanceEditor = ({ attendance, onSave, onClear, disabled, hideStatus = false, future = false }) => {
   const [note, setNote] = useState(attendance?.notes || "");
   useEffect(() => setNote(attendance?.notes || ""), [attendance?.notes]);
 
@@ -179,7 +183,7 @@ const AttendanceEditor = ({ attendance, onSave, onClear, disabled, hideStatus = 
       onSave({
         status,
         leave_reason: isLeave ? attendance.leave_reason : "",
-        informed: isLeave ? attendance.informed : null,
+        informed: isLeave ? attendance.informed : future ? true : null,
         is_paid: isLeave ? attendance.is_paid : false,
         notes: attendance?.notes || "",
       });
@@ -191,7 +195,7 @@ const AttendanceEditor = ({ attendance, onSave, onClear, disabled, hideStatus = 
     <div className="space-y-3">
       {!hideStatus && (
       <div className="flex flex-wrap gap-1.5">
-        {STATUSES.map((s) => (
+        {STATUSES.filter((s) => !future || s.value !== "PRESENT" || current === "PRESENT").map((s) => (
           <button
             key={s.value}
             type="button"
@@ -266,13 +270,20 @@ const AttendanceEditor = ({ attendance, onSave, onClear, disabled, hideStatus = 
   );
 };
 
-// Short summary of a leave mark, e.g. "Sick · informed · unpaid".
+// "Booked 10 Dec" for leave booked before the day, else "".
+const bookedLabel = (att) =>
+  att?.booked_at && att.status !== "PRESENT"
+    ? `Booked ${new Date(att.booked_at).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "Asia/Colombo" })}`
+    : "";
+
+// Short summary of a leave mark, e.g. "Sick · informed · unpaid · booked 10 Dec".
 const leaveSummary = (att) => {
   if (!att || att.status === "PRESENT") return "";
   const bits = [att.leave_reason ? REASON_LABEL[att.leave_reason] : "No reason set"];
   if (att.informed === true) bits.push("informed");
   if (att.informed === false) bits.push("not informed");
   bits.push(att.is_paid ? "paid" : "unpaid");
+  if (att.booked_at) bits.push(bookedLabel(att).toLowerCase());
   return bits.join(" · ");
 };
 
@@ -469,6 +480,14 @@ const DailyAttendanceTab = ({ notify }) => {
                           <span className="ml-1.5 inline-flex items-center gap-0.5 text-gray-400"><Moon size={10} /> day off</span>
                         )}
                       </p>
+                      {bookedLabel(att) && (
+                        <span
+                          className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-50 border border-blue-200 text-blue-700 text-[10px] font-bold"
+                          title="Leave they asked for ahead of time"
+                        >
+                          <CalendarPlus size={10} /> Booked earlier · {bookedLabel(att).replace("Booked ", "")}
+                        </span>
+                      )}
                     </div>
                   </div>
 
@@ -628,7 +647,159 @@ const HolidayModal = ({ date, holiday, onClose, onSaved, notify }) => {
   );
 };
 
-const CellEditorModal = ({ employee, date, attendance, holiday, isWorkingDay, onClose, onChange, notify }) => {
+// Book leave an employee asked for ahead of time, over a range of days. Only
+// their working days are marked (days off, holidays and already-marked days
+// are skipped by the server), so those days need no attendance later.
+const LEAVE_KINDS = [
+  { value: "ABSENT", label: "Full day" },
+  { value: "HALF_DAY", label: "Half day" },
+  { value: "SHORT_LEAVE", label: "Short leave" },
+];
+
+const BookLeaveModal = ({ employees, initial, onClose, onBooked, notify }) => {
+  const [form, setForm] = useState({
+    employee: initial?.employeeId ? String(initial.employeeId) : "",
+    start_date: initial?.date || shopToday(),
+    end_date: initial?.date || shopToday(),
+    status: "ABSENT",
+    leave_reason: "ANNUAL",
+    is_paid: false,
+    notes: "",
+  });
+  const [saving, setSaving] = useState(false);
+  const set = (fields) => setForm((f) => ({ ...f, ...fields }));
+
+  const dayCount =
+    form.start_date && form.end_date && form.end_date >= form.start_date
+      ? Math.round((fromISO(form.end_date) - fromISO(form.start_date)) / 86400000) + 1
+      : 0;
+
+  const submit = async () => {
+    if (!form.employee) return notify("error", "Choose who the leave is for.");
+    if (!dayCount) return notify("error", "The last day can't be before the first day.");
+    setSaving(true);
+    try {
+      const res = await bookLeave({ ...form, employee: Number(form.employee) });
+      onBooked(res, Number(form.employee));
+    } catch (err) {
+      notify("error", apiError(err, "Could not book the leave."));
+      setSaving(false);
+    }
+  };
+
+  const input = "w-full px-3 py-2 text-sm border border-gray-200 rounded-lg outline-none focus:ring-2 focus:ring-red-200 bg-white";
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+      <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={onClose} />
+      <div className="relative bg-white rounded-2xl shadow-xl w-full max-w-lg p-5 space-y-4 max-h-[90vh] overflow-y-auto">
+        <div className="flex items-start justify-between">
+          <div>
+            <h3 className="text-lg font-bold text-gray-900 flex items-center gap-2"><CalendarPlus size={18} /> Book leave</h3>
+            <p className="text-sm text-gray-500">Leave they asked for ahead of time. Those days are marked now, so there's nothing to mark on the day.</p>
+          </div>
+          <button onClick={onClose} className="p-1 text-gray-400 hover:text-gray-700"><X size={18} /></button>
+        </div>
+
+        <div>
+          <label className="block text-xs font-semibold text-gray-500 mb-1">Employee</label>
+          <select value={form.employee} onChange={(e) => set({ employee: e.target.value })} className={input}>
+            <option value="">Choose…</option>
+            {employees.filter((e) => e.is_active).map((e) => (
+              <option key={e.id} value={e.id}>{e.name}{e.role ? ` — ${e.role}` : ""}</option>
+            ))}
+          </select>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label className="block text-xs font-semibold text-gray-500 mb-1">From</label>
+            <input
+              type="date"
+              value={form.start_date}
+              onChange={(e) => {
+                const v = e.target.value;
+                set({ start_date: v, end_date: !form.end_date || form.end_date < v ? v : form.end_date });
+              }}
+              className={input}
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-gray-500 mb-1">To</label>
+            <input type="date" value={form.end_date} min={form.start_date} onChange={(e) => set({ end_date: e.target.value })} className={input} />
+          </div>
+        </div>
+        {dayCount > 0 && (
+          <p className="text-xs text-gray-500 -mt-2">
+            {dayCount} day{dayCount === 1 ? "" : "s"} — only their working days are marked; days off and holidays are skipped.
+          </p>
+        )}
+
+        <div>
+          <p className="text-xs font-semibold text-gray-500 mb-1.5">Leave</p>
+          <div className="flex flex-wrap gap-1.5">
+            {LEAVE_KINDS.map((k) => (
+              <button
+                key={k.value}
+                type="button"
+                onClick={() => set({ status: k.value })}
+                className={`px-3.5 py-2 rounded-xl text-sm font-bold border ${form.status === k.value ? STATUS_BY_VALUE[k.value].on : "bg-white text-gray-600 border-gray-200 hover:bg-gray-50"}`}
+              >
+                {k.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div>
+          <p className="text-xs font-semibold text-gray-500 mb-1.5">Reason</p>
+          <div className="flex flex-wrap gap-1.5">
+            {REASONS.map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                onClick={() => set({ leave_reason: form.leave_reason === value ? "" : value })}
+                className={`px-2.5 py-1 rounded-full text-xs font-semibold border ${form.leave_reason === value ? "bg-gray-900 text-white border-gray-900" : "bg-white text-gray-600 border-gray-200 hover:border-gray-400"}`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <YesNo label="Paid?" value={form.is_paid} onChange={(v) => set({ is_paid: !!v })} />
+        <input value={form.notes} onChange={(e) => set({ notes: e.target.value })} placeholder="Note (optional)" className={input} />
+
+        <div className="flex justify-end gap-2 pt-1">
+          <button onClick={onClose} className="px-4 py-2 rounded-xl border border-gray-200 font-semibold text-sm text-gray-700 hover:bg-gray-50">Cancel</button>
+          <button
+            onClick={submit}
+            disabled={saving}
+            className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold text-sm disabled:opacity-50 flex items-center gap-2"
+          >
+            {saving ? <Loader2 size={15} className="animate-spin" /> : <CalendarPlus size={15} />}
+            Book leave
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// Tells what booking did, e.g. "Booked 4 days for Sunil. Skipped 16 Dec (holiday)."
+const bookedMessage = (res, name) => {
+  const fmt = (iso) => fromISO(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+  const n = res.saved.length;
+  const skippedNotable = res.skipped.filter((sk) => sk.reason === "already marked" || sk.reason === "holiday");
+  let msg = n ? `Booked ${n} day${n === 1 ? "" : "s"} of leave for ${name}.` : `No days booked for ${name}.`;
+  if (skippedNotable.length) {
+    msg += ` Skipped ${skippedNotable.slice(0, 4).map((sk) => `${fmt(sk.date)} (${sk.reason})`).join(", ")}${skippedNotable.length > 4 ? "…" : ""}.`;
+  }
+  if (!n && !skippedNotable.length) msg += " None of those days are their working days.";
+  return msg;
+};
+
+const CellEditorModal = ({ employee, date, attendance, holiday, isWorkingDay, onClose, onChange, onBookRange, notify }) => {
+  const future = date > shopToday();
   const [saving, setSaving] = useState(false);
 
   const save = async (mark) => {
@@ -675,8 +846,23 @@ const CellEditorModal = ({ employee, date, attendance, holiday, isWorkingDay, on
             {holiday ? `${HOLIDAY_LABEL[holiday.holiday_type]}${holiday.name ? ` — ${holiday.name}` : ""}.` : "Their day off."} Marking present here counts as an extra paid day.
           </p>
         )}
-        <AttendanceEditor attendance={attendance} onSave={save} onClear={clear} disabled={saving} />
-        <div className="flex justify-end">
+        {!future && bookedLabel(attendance) && (
+          <p className="text-xs p-2.5 rounded-lg bg-blue-50 text-blue-800 border border-blue-200 flex items-center gap-1.5">
+            <CalendarPlus size={13} /> Leave booked earlier ({bookedLabel(attendance).replace("Booked ", "booked ")}).
+          </p>
+        )}
+        {future && (
+          <p className="text-xs p-2.5 rounded-lg bg-blue-50 text-blue-800 border border-blue-200">
+            Booking leave ahead — it counts as informed, and there's nothing to mark on the day.
+          </p>
+        )}
+        <AttendanceEditor attendance={attendance} onSave={save} onClear={clear} disabled={saving} future={future} />
+        <div className="flex justify-between items-center gap-2">
+          {onBookRange ? (
+            <button onClick={onBookRange} className="text-sm font-semibold text-red-700 hover:underline flex items-center gap-1">
+              <CalendarPlus size={14} /> Book several days…
+            </button>
+          ) : <span />}
           <button onClick={onClose} className="px-4 py-2 rounded-xl bg-gray-900 text-white font-bold text-sm">Done</button>
         </div>
       </div>
@@ -689,6 +875,7 @@ const MonthCalendarTab = ({ period, setPeriod, notify }) => {
   const [loading, setLoading] = useState(true);
   const [cell, setCell] = useState(null); // { employee, date }
   const [holidayDate, setHolidayDate] = useState(null);
+  const [leaveFor, setLeaveFor] = useState(null); // { employeeId?, date? } while booking leave
   const today = shopToday();
 
   const load = useCallback(async () => {
@@ -748,7 +935,16 @@ const MonthCalendarTab = ({ period, setPeriod, notify }) => {
   return (
     <div className="space-y-4">
       <div className="bg-white p-4 rounded-2xl border border-gray-100 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <MonthNav value={period} onChange={setPeriod} />
+        <div className="flex flex-wrap items-center gap-3">
+          <MonthNav value={period} onChange={setPeriod} />
+          <button
+            onClick={() => setLeaveFor({})}
+            disabled={!data}
+            className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold text-sm disabled:opacity-40"
+          >
+            <CalendarPlus size={16} /> Book leave
+          </button>
+        </div>
         <div className="flex flex-wrap items-center gap-2 text-xs">
           {STATUSES.map((s) => (
             <span key={s.value} className="flex items-center gap-1.5">
@@ -759,10 +955,11 @@ const MonthCalendarTab = ({ period, setPeriod, notify }) => {
           <span className="flex items-center gap-1.5"><span className="w-6 h-6 rounded-md bg-amber-200" /> Holiday</span>
           <span className="flex items-center gap-1.5"><span className="w-6 h-6 rounded-md bg-gray-200" /> Day off</span>
           <span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-red-600" /> Not informed</span>
+          <span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-blue-600" /> Booked earlier</span>
         </div>
       </div>
       <p className="text-xs text-gray-500 px-1">
-        Click a <strong>date</strong> to mark it as a holiday (Poya, public, shop closed…). Click any <strong>box</strong> to mark or change attendance.
+        Click a <strong>date</strong> to mark it as a holiday (Poya, public, shop closed…). Click any <strong>box</strong> to mark or change attendance — including future days, to book leave someone asked for. Use <strong>Book leave</strong> for several days at once.
       </p>
 
       {loading || !data ? (
@@ -836,6 +1033,9 @@ const MonthCalendarTab = ({ period, setPeriod, notify }) => {
                             {rec && rec.status !== "PRESENT" && rec.is_paid && (
                               <span className="absolute bottom-0 right-0.5 text-[8px] leading-none">₨</span>
                             )}
+                            {bookedLabel(rec) && (
+                              <span className="absolute top-0.5 left-0.5 w-1.5 h-1.5 rounded-full bg-blue-600" />
+                            )}
                           </button>
                         </td>
                       );
@@ -862,6 +1062,24 @@ const MonthCalendarTab = ({ period, setPeriod, notify }) => {
           isWorkingDay={cellEmployee.working_days.includes(fromISO(cell.date).toLocaleDateString("en-US", { weekday: "long" }))}
           onClose={() => setCell(null)}
           onChange={(att) => updateRecord(cellEmployee.id, cell.date, att)}
+          onBookRange={() => {
+            setLeaveFor({ employeeId: cellEmployee.id, date: cell.date });
+            setCell(null);
+          }}
+          notify={notify}
+        />
+      )}
+      {leaveFor && data && (
+        <BookLeaveModal
+          employees={data.employees}
+          initial={leaveFor}
+          onClose={() => setLeaveFor(null)}
+          onBooked={(res, employeeId) => {
+            const emp = data.employees.find((e) => e.id === employeeId);
+            setLeaveFor(null);
+            notify(res.saved.length ? "success" : "error", bookedMessage(res, emp?.name || "them"));
+            load();
+          }}
           notify={notify}
         />
       )}

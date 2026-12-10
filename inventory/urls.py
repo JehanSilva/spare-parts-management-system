@@ -146,6 +146,7 @@ urlpatterns = [
     path('attendance/', views.get_attendance_sheet, name='get_attendance_sheet'),
     path('attendance/mark/', views.mark_attendance_sheet, name='mark_attendance_sheet'),
     path('attendance/month/', views.get_attendance_month, name='get_attendance_month'),
+    path('attendance/leave/', views.book_leave, name='book_leave'),
 
     # Holidays
     path('holidays/', views.get_holidays, name='get_holidays'),

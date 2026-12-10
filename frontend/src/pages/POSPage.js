@@ -12,7 +12,8 @@ import PartDetailsModal from "../components/PartDetailsModal";
 import CopyButton from "../components/CopyButton";
 import CustomerLinkPicker from "../components/CustomerLinkPicker";
 import { customerDisplayName } from "../components/customerName";
-import { caseOnChange, sentenceCase } from "../components/titleCase";
+import { caseOnChange, sentenceCase, titleCaseName } from "../components/titleCase";
+import { percentOnly, pricesToPercents, profitSummary, sellFromMargin, sellFromMarkup } from "../components/forms/pricing";
 import {
   Search,
   ShoppingCart,
@@ -45,6 +46,7 @@ import {
   X,
   User,
   Link2,
+  ShoppingBag,
 } from "lucide-react";
 import { serverNow, shopNowLocal, shopToday } from "../services/clock";
 
@@ -1099,6 +1101,217 @@ const PaymentModal = ({
   );
 };
 
+// --- OUTSIDE PART MODAL ---
+// A part bought in for this one job and sold straight on: it never goes into
+// stock, so it's typed here with what it cost and what it sells for. Counts
+// as parts revenue and profit in the reports, not labour. Markup and margin
+// work out the selling price from the buy price, like Create New Item.
+const OutsidePartModal = ({ isOpen, onClose, onSave, editItem }) => {
+  const [name, setName] = useState("");
+  const [quantity, setQuantity] = useState("1");
+  const [cost, setCost] = useState("");
+  const [sell, setSell] = useState("");
+  const [markup, setMarkup] = useState("");
+  const [margin, setMargin] = useState("");
+  const [warranty, setWarranty] = useState("");
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const costText = editItem ? String(editItem.buy_price ?? "") : "";
+    const sellText = editItem ? String(editItem.sell_price ?? "") : "";
+    setName(editItem?.name || "");
+    setQuantity(String(editItem?.quantity || 1));
+    setCost(costText);
+    setSell(sellText);
+    const pct = pricesToPercents(costText, sellText);
+    setMarkup(pct.markup);
+    setMargin(pct.discount);
+    setWarranty(editItem?.warranty ? String(editItem.warranty) : "");
+    setError("");
+  }, [isOpen, editItem]);
+
+  if (!isOpen) return null;
+
+  const costNum = parseFloat(cost) || 0;
+  const sellNum = parseFloat(sell) || 0;
+  const qtyNum = parseInt(quantity, 10) || 0;
+
+  // Whichever box was typed in drives the others; a typed price refills both %.
+  const onCost = (value) => {
+    setCost(value);
+    const c = parseFloat(value);
+    const m = parseFloat(markup);
+    if (c > 0 && !isNaN(m)) {
+      const next = sellFromMarkup(c, m);
+      setSell(next);
+      setMargin(pricesToPercents(value, next).discount);
+    } else {
+      const pct = pricesToPercents(value, sell);
+      setMarkup(pct.markup);
+      setMargin(pct.discount);
+    }
+  };
+  const onSell = (value) => {
+    setSell(value);
+    const pct = pricesToPercents(cost, value);
+    setMarkup(pct.markup);
+    setMargin(pct.discount);
+  };
+  const onMarkup = (raw) => {
+    const value = percentOnly(raw);
+    setMarkup(value);
+    const m = parseFloat(value);
+    if (costNum > 0 && !isNaN(m)) {
+      const next = sellFromMarkup(costNum, m);
+      setSell(next);
+      setMargin(pricesToPercents(cost, next).discount);
+    }
+  };
+  const onMargin = (raw) => {
+    const value = percentOnly(raw);
+    setMargin(value);
+    const m = parseFloat(value);
+    if (costNum > 0 && !isNaN(m)) {
+      const next = sellFromMargin(costNum, m);
+      if (next) {
+        setSell(next);
+        setMarkup(pricesToPercents(cost, next).markup);
+      }
+    }
+  };
+
+  const save = () => {
+    if (!name.trim()) return setError("Enter the part name.");
+    if (qtyNum < 1) return setError("Quantity must be at least 1.");
+    if (cost === "" || costNum < 0) return setError("Enter what the part cost you.");
+    if (!(sellNum > 0)) return setError("Enter the selling price.");
+    onSave(
+      {
+        name: name.trim(),
+        quantity: qtyNum,
+        buy_price: costNum,
+        sell_price: sellNum,
+        warranty: parseInt(warranty, 10) || 0,
+      },
+      editItem?.id
+    );
+  };
+
+  const input = "w-full px-3 py-2 rounded-lg border border-gray-200 focus:border-amber-500 focus:ring-2 focus:ring-amber-100 outline-none text-sm";
+  const label = "block text-[10px] font-bold text-gray-500 uppercase tracking-wider mb-1";
+  const lkrText = (v) => `LKR ${formatMoney(v)}`;
+
+  return (
+    <div
+      className="fixed inset-0 z-[10000] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm animate-fade-in"
+      onClick={onClose}
+    >
+      <div
+        className="bg-white rounded-2xl shadow-xl w-full max-w-md overflow-hidden flex flex-col max-h-[90vh]"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="bg-gray-900 p-4 text-white flex justify-between items-center shrink-0">
+          <h3 className="font-bold text-lg flex items-center gap-2">
+            <ShoppingBag size={20} /> {editItem ? "Edit Outside Part" : "Add Outside Part"}
+          </h3>
+          <button onClick={onClose} className="hover:bg-white/10 p-1 rounded-full">
+            <XCircle size={20} />
+          </button>
+        </div>
+
+        <form
+          className="p-4 space-y-3 overflow-y-auto custom-scrollbar"
+          onSubmit={(e) => {
+            e.preventDefault();
+            save();
+          }}
+        >
+          <p className="text-xs text-gray-500 bg-amber-50 border border-amber-100 rounded-lg px-3 py-2">
+            A part bought in for this job and not kept in stock. It isn't added to the inventory, and it counts as
+            parts sales and profit.
+          </p>
+
+          <div className="grid grid-cols-[1fr_5rem] gap-2">
+            <div>
+              <label className={label}>Part name *</label>
+              <input
+                autoFocus
+                value={name}
+                onChange={caseOnChange(titleCaseName, setName)}
+                placeholder="e.g. Alternator"
+                className={input}
+              />
+            </div>
+            <div>
+              <label className={label}>Qty</label>
+              <input type="number" min="1" value={quantity} onChange={(e) => setQuantity(e.target.value)} className={input} />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className={label}>Buy price (each) *</label>
+              <input type="number" min="0" step="0.01" value={cost} onChange={(e) => onCost(e.target.value)} placeholder="0.00" className={input} />
+            </div>
+            <div>
+              <label className={label}>Selling price (each) *</label>
+              <input type="number" min="0" step="0.01" value={sell} onChange={(e) => onSell(e.target.value)} placeholder="0.00" className={input} />
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-gray-200 bg-gray-50 p-3 space-y-2">
+            <p className="text-[10px] font-bold text-gray-500 uppercase tracking-wider">Work out the selling price</p>
+            <div className="grid grid-cols-2 gap-2">
+              {[
+                { label: "Markup", value: markup, onChange: onMarkup, title: "Profit as a % of the buy price" },
+                { label: "Margin", value: margin, onChange: onMargin, title: "Profit as a % of the selling price" },
+              ].map((box) => (
+                <label key={box.label} className="flex items-center gap-2" title={box.title}>
+                  <span className="text-[11px] font-semibold text-gray-500 w-12 shrink-0">{box.label}</span>
+                  <span className="flex items-center flex-1 bg-white border border-gray-200 rounded-lg px-2 focus-within:border-amber-500">
+                    <input
+                      inputMode="decimal"
+                      value={box.value}
+                      onChange={(e) => box.onChange(e.target.value)}
+                      placeholder="0"
+                      className="w-full py-1.5 text-sm outline-none bg-transparent"
+                    />
+                    <span className="text-xs font-bold text-gray-400">%</span>
+                  </span>
+                </label>
+              ))}
+            </div>
+            <p className={`text-[11px] ${!(costNum > 0) && (markup || margin) ? "text-amber-700" : "text-gray-500"}`}>
+              {!(costNum > 0) && (markup || margin)
+                ? "Enter the buy price first"
+                : costNum > 0 && sellNum > 0
+                  ? profitSummary(costNum, sellNum, lkrText) + (qtyNum > 1 ? ` each · ${lkrText((sellNum - costNum) * qtyNum)} on ${qtyNum}` : "")
+                  : "Type a markup or margin to set the selling price from the buy price."}
+            </p>
+          </div>
+
+          <div>
+            <label className={label}>Warranty (months)</label>
+            <input type="number" min="0" value={warranty} onChange={(e) => setWarranty(e.target.value)} placeholder="None" className={input} />
+          </div>
+
+          {error && <p className="text-xs font-semibold text-red-600">{error}</p>}
+
+          <div className="flex gap-2 pt-1">
+            <button type="button" onClick={onClose} className="flex-1 py-2.5 rounded-xl border border-gray-200 text-sm font-bold text-gray-600 hover:bg-gray-50">
+              Cancel
+            </button>
+            <button type="submit" className="flex-1 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-sm font-bold">
+              {editItem ? "Save" : "Add to cart"}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};
+
 // --- REPAIR / LABOR ITEM MODAL ---
 // Doubles as the "add" and "edit" form for a labor line item — editItem
 // (when passed) seeds the fields and onAdd is called with the same id back
@@ -1660,6 +1873,8 @@ const POSPage = () => {
   const [cartToDelete, setCartToDelete] = useState(null);
   const [laborModalOpen, setLaborModalOpen] = useState(false);
   const [editingLaborItem, setEditingLaborItem] = useState(null);
+  const [outsideModalOpen, setOutsideModalOpen] = useState(false);
+  const [editingOutsideItem, setEditingOutsideItem] = useState(null);
   // Which half of the cart the panel is showing — parts sold vs. repairs done.
   // Purely a view filter; the cart itself stays one list, so totals, the
   // ActiveCart sync and checkout are untouched by it.
@@ -2329,6 +2544,36 @@ const POSPage = () => {
     setCartTab("LABOR");
   };
 
+  // Add or edit an outside part (bought in for this job, not stocked).
+  const handleSaveOutsidePart = (fields, editItemId) => {
+    setCarts((prev) =>
+      prev.map((c) => {
+        if (c.id !== activeCartId) return c;
+        if (editItemId) {
+          return {
+            ...c,
+            items: c.items.map((item) => {
+              if (item.id !== editItemId) return item;
+              const discountAmount = Math.min(parseFloat(item.discountAmount) || 0, fields.sell_price);
+              return { ...item, ...fields, discountAmount, discountPercentInput: undefined };
+            }),
+          };
+        }
+        const newItem = {
+          id: `outside_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+          item_type: "OUTSIDE",
+          ...fields,
+          discountAmount: 0,
+          discountPercentInput: "",
+        };
+        return { ...c, items: [newItem, ...c.items] };
+      })
+    );
+    setOutsideModalOpen(false);
+    setEditingOutsideItem(null);
+    setCartTab("PARTS");
+  };
+
   const handleOpenEditLabor = (item) => {
     setEditingLaborItem(item);
     setLaborModalOpen(true);
@@ -2359,7 +2604,7 @@ const POSPage = () => {
         const newItems = c.items.map((item) => {
           if (item.id === id) {
             const newQty = item.quantity + delta;
-            if (newQty > item.stock_qty) {
+            if (item.item_type !== "OUTSIDE" && newQty > item.stock_qty) {
               setAlertInfo({
                 type: "error",
                 message: `Max stock is ${item.stock_qty}`,
@@ -2705,6 +2950,18 @@ const POSPage = () => {
             unit_cost: parseFloat(item.cost) || 0,
             price_pending: !!item.price_pending,
             discount: discountAmount,
+          };
+        }
+
+        if (item.item_type === "OUTSIDE") {
+          return {
+            item_type: "OUTSIDE",
+            description: item.name,
+            quantity: parseInt(item.quantity),
+            unit_price: originalPrice,
+            unit_cost: parseFloat(item.buy_price) || 0,
+            discount: discountAmount,
+            warranty: item.warranty || 0,
           };
         }
 
@@ -3223,6 +3480,16 @@ const POSPage = () => {
         partialAmountInputRef={partialAmountInputRef}
       />
 
+      <OutsidePartModal
+        isOpen={outsideModalOpen}
+        onClose={() => {
+          setOutsideModalOpen(false);
+          setEditingOutsideItem(null);
+        }}
+        onSave={handleSaveOutsidePart}
+        editItem={editingOutsideItem}
+      />
+
       <LaborItemModal
         isOpen={laborModalOpen}
         onClose={() => {
@@ -3417,6 +3684,21 @@ const POSPage = () => {
             )}
           </div>
 
+          {cartTab === "PARTS" && (
+            <div className="shrink-0 px-3 pt-3 bg-gray-50/50">
+              <button
+                onClick={() => {
+                  setEditingOutsideItem(null);
+                  setOutsideModalOpen(true);
+                }}
+                className="w-full flex items-center justify-center gap-1.5 text-xs font-bold text-amber-700 hover:text-amber-900 bg-amber-50 hover:bg-amber-100 border border-dashed border-amber-200 hover:border-amber-300 rounded-xl py-2 transition-colors"
+                title="A part bought in for this job that isn't kept in stock"
+              >
+                <ShoppingBag size={13} /> Add outside part
+              </button>
+            </div>
+          )}
+
           {cartTab === "LABOR" && (
             <div className="shrink-0 px-3 pt-3 bg-gray-50/50">
               {laborSearchOpen ? (
@@ -3571,6 +3853,10 @@ const POSPage = () => {
                         <div className="w-11 h-11 rounded-lg bg-blue-50 border border-blue-100 flex items-center justify-center shrink-0 text-blue-500">
                           <Wrench size={18} />
                         </div>
+                      ) : item.item_type === "OUTSIDE" ? (
+                        <div className="w-11 h-11 rounded-lg bg-amber-50 border border-amber-100 flex items-center justify-center shrink-0 text-amber-600">
+                          <ShoppingBag size={18} />
+                        </div>
                       ) : item.image ? (
                         <img
                           src={item.image}
@@ -3616,6 +3902,11 @@ const POSPage = () => {
                               );
                             })()}
                           </>
+                        ) : item.item_type === "OUTSIDE" ? (
+                          <p className="text-[10px] text-amber-700 font-bold uppercase tracking-wide flex items-center gap-1">
+                            <ShoppingBag size={10} /> Outside part · cost {formatMoney(item.buy_price)}
+                            {item.warranty > 0 && <span className="normal-case font-semibold text-gray-500">· {item.warranty} mo warranty</span>}
+                          </p>
                         ) : (
                           <div className="flex items-center gap-0.5 min-w-0 text-[10px] text-gray-500 font-mono">
                             <span className="truncate">{item.part_number}</span>
@@ -3623,7 +3914,7 @@ const POSPage = () => {
                             {item.brand && <span className="truncate">• {item.brand}</span>}
                           </div>
                         )}
-                        {item.item_type !== "LABOR" && (
+                        {item.item_type !== "LABOR" && item.item_type !== "OUTSIDE" && (
                           <UnitPriceEditor
                             item={item}
                             onCommit={(price) => updateUnitPrice(item.id, price)}
@@ -3638,6 +3929,18 @@ const POSPage = () => {
                             onClick={() => handleOpenEditLabor(item)}
                             className="text-gray-300 hover:text-blue-500 p-1 hover:bg-blue-50 rounded-full transition-colors"
                             title="Edit description/price"
+                          >
+                            <Pencil size={14} />
+                          </button>
+                        )}
+                        {item.item_type === "OUTSIDE" && (
+                          <button
+                            onClick={() => {
+                              setEditingOutsideItem(item);
+                              setOutsideModalOpen(true);
+                            }}
+                            className="text-gray-300 hover:text-amber-600 p-1 hover:bg-amber-50 rounded-full transition-colors"
+                            title="Edit name/prices"
                           >
                             <Pencil size={14} />
                           </button>

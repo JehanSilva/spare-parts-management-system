@@ -1,7 +1,7 @@
 from rest_framework import serializers
 from django.db.models.functions import Upper
 from decimal import Decimal
-from .models import Supplier, Part, Vehicle, Customer, CustomerVehicle, Sale, SaleItem, ActiveCart, Employee, Attendance, Payroll, Holiday, RestockRecord, Estimate, RepairService, VehicleInspection, PurchaseOrder, PurchaseOrderItem, SupplierInvoice, SupplierCheque, ChequeAllocation, ChequeBank, ChequeBook
+from .models import Supplier, Part, Vehicle, Customer, CustomerVehicle, Sale, SaleItem, ActiveCart, Employee, Attendance, Payroll, Holiday, RestockRecord, Estimate, RepairService, VehicleInspection, Quotation, QuotationItem, PurchaseOrder, PurchaseOrderItem, SupplierInvoice, SupplierCheque, ChequeAllocation, ChequeBank, ChequeBook
 
 # --- 1. SUPPLIER ---
 class SupplierSerializer(serializers.ModelSerializer):
@@ -786,3 +786,37 @@ class ChequeBookSerializer(serializers.ModelSerializer):
                 )
         attrs['first_leaf'], attrs['last_leaf'] = first, last
         return attrs
+
+
+# --- QUOTATIONS ---
+class QuotationItemSerializer(serializers.ModelSerializer):
+    line_total = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    # Live from the catalogue, for the editor (stock check, cost, margin).
+    # None for a line that isn't a catalogue part.
+    current_stock = serializers.IntegerField(source='part.stock_qty', read_only=True, default=None)
+    current_price = serializers.DecimalField(source='part.sell_price', max_digits=10, decimal_places=2, read_only=True, default=None)
+    current_cost = serializers.DecimalField(source='part.buy_price', max_digits=10, decimal_places=2, read_only=True, default=None)
+
+    class Meta:
+        model = QuotationItem
+        fields = [
+            'id', 'part', 'description', 'part_number', 'brand', 'quantity', 'unit_price', 'discount',
+            'unit_cost', 'warranty_months', 'availability', 'position', 'line_total',
+            'current_stock', 'current_price', 'current_cost',
+        ]
+
+
+class QuotationSerializer(serializers.ModelSerializer):
+    items = QuotationItemSerializer(many=True, read_only=True)
+    valid_until = serializers.DateField(read_only=True)
+    is_expired = serializers.BooleanField(read_only=True)
+
+    class Meta:
+        model = Quotation
+        fields = [
+            'id', 'quotation_number', 'customer', 'customer_name', 'customer_phone', 'customer_address',
+            'vehicle_number', 'make_model', 'date', 'validity_days', 'valid_until', 'is_expired', 'status',
+            'discount', 'notes', 'terms', 'show_bank_details', 'subtotal', 'total_amount', 'converted_at',
+            'items', 'created_at', 'updated_at',
+        ]
+        read_only_fields = ['quotation_number', 'subtotal', 'total_amount', 'converted_at']

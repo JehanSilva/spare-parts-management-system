@@ -134,6 +134,26 @@
     display: table-header-group !important;
   }
 
+  /* Quotation (components/QuotationDocument.js) — same geometry as the
+     purchase order: the sheet carries its own A4 size on screen, the printed
+     page supplies the margins. */
+  .quote-doc {
+    width: 100% !important;
+    min-height: 0 !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  .quote-doc tr,
+  .quote-doc .quote-totals,
+  .quote-doc .quote-block {
+    page-break-inside: avoid !important;
+  }
+
+  .quote-doc thead {
+    display: table-header-group !important;
+  }
+
   /* Purchase order — same page geometry handling as the invoice. */
   .po-doc {
     width: 100% !important;

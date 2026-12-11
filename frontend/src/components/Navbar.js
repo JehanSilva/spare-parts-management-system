@@ -11,6 +11,7 @@ import {
   X,
   FileText,
   ClipboardList,
+  FileSignature,
   Power,
   PackagePlus,
   ClipboardCheck,
@@ -41,7 +42,8 @@ const NAV_ITEMS = [
 
 // Every other page lives in the "More" dropdown.
 const MORE_ITEMS = [
-  { path: "/estimates", label: "Estimates", icon: ClipboardList, desc: "Insurance repair estimates & quotes" },
+  { path: "/quotations", label: "Quotations", icon: FileSignature, desc: "Spare-parts price quotes for customers" },
+  { path: "/estimates", label: "Estimates", icon: ClipboardList, desc: "Insurance repair estimates" },
   { path: "/purchase-orders", label: "Purchase Orders", icon: PackagePlus, desc: "Order parts from suppliers & receive stock" },
   { path: "/supplier-payments", label: "Supplier Payments", icon: Receipt, desc: "Invoices, cheques & amounts owed" },
   { path: "/inspections", label: "Inspections", icon: ClipboardCheck, desc: "Vehicle condition checks & reports" },

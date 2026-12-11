@@ -12,8 +12,8 @@ from datetime import date, datetime, timedelta
 from django.db.models.functions import TruncDate, Coalesce, Replace, Upper
 from rest_framework import status
 from django.db.models import Sum, F, Value, DecimalField, Count, Min, Max
-from .models import InterchangeGroup, Part, Supplier, Sale, SaleItem, ActiveCart, Employee, Attendance, Payroll, Holiday, RestockRecord, Customer, CustomerVehicle, Estimate, RepairService, VehicleInspection, INSPECTION_NUMBER_START, PurchaseOrder, PurchaseOrderItem, SupplierInvoice, SupplierCheque, ChequeAllocation, ChequeBank, ChequeBook
-from .serializers import PartSerializer, SupplierSerializer, SaleSerializer, PartMinimalSerializer, ActiveCartSerializer, EmployeeSerializer, AttendanceSerializer, PayrollSerializer, HolidaySerializer, RestockEntrySerializer, RestockRecordSerializer, CustomerSerializer, CustomerVehicleSerializer, EstimateSerializer, RepairServiceSerializer, VehicleInspectionSerializer, build_vehicle_registry_context, PurchaseOrderSerializer, SupplierInvoiceSerializer, SupplierChequeSerializer, ChequeBankSerializer, ChequeBookSerializer, invoice_payment_info
+from .models import InterchangeGroup, Part, Supplier, Sale, SaleItem, ActiveCart, Employee, Attendance, Payroll, Holiday, RestockRecord, Customer, CustomerVehicle, Estimate, RepairService, VehicleInspection, INSPECTION_NUMBER_START, Quotation, QuotationItem, PurchaseOrder, PurchaseOrderItem, SupplierInvoice, SupplierCheque, ChequeAllocation, ChequeBank, ChequeBook
+from .serializers import PartSerializer, SupplierSerializer, SaleSerializer, PartMinimalSerializer, ActiveCartSerializer, EmployeeSerializer, AttendanceSerializer, PayrollSerializer, HolidaySerializer, RestockEntrySerializer, RestockRecordSerializer, CustomerSerializer, CustomerVehicleSerializer, EstimateSerializer, RepairServiceSerializer, VehicleInspectionSerializer, QuotationSerializer, build_vehicle_registry_context, PurchaseOrderSerializer, SupplierInvoiceSerializer, SupplierChequeSerializer, ChequeBankSerializer, ChequeBookSerializer, invoice_payment_info
 from decimal import Decimal, InvalidOperation
 from .models import Vehicle, normalize_repair_description
 from .text import title_case_name
@@ -4775,3 +4775,225 @@ def get_supplier_balances(request):
         if p['supplier_id'] in rows:
             rows[p['supplier_id']]["pending_cheques_amount"] = p['total'] or zero
     return Response(list(rows.values()))
+
+
+# --- QUOTATIONS ---
+def _next_quotation_number():
+    """Sequential QT-0001, QT-0002, ... from the current maximum, so deleting
+    the latest one doesn't hand its number to the next."""
+    highest = 0
+    for number in Quotation.objects.exclude(quotation_number='').values_list('quotation_number', flat=True):
+        digits = number.rsplit('-', 1)[-1]
+        if digits.isdigit():
+            highest = max(highest, int(digits))
+    return f"QT-{highest + 1:04d}"
+
+
+def _clean_quotation_items(raw_items):
+    """
+    Validate the lines sent by the editor. Returns (rows, error). Each row is
+    a dict ready for QuotationItem(**row). A line tied to a catalogue part
+    fills in its part number / brand when they were left blank.
+    """
+    if not isinstance(raw_items, list):
+        return None, "Items must be a list."
+    rows = []
+    part_ids = [i.get('part') for i in raw_items if isinstance(i, dict) and i.get('part')]
+    parts = {str(p.pk): p for p in Part.objects.filter(pk__in=part_ids)}
+
+    def money(value, label, line, allow_blank=False):
+        if allow_blank and value in (None, ''):
+            return None
+        try:
+            amount = Decimal(str(value if value not in (None, '') else 0))
+        except (InvalidOperation, TypeError, ValueError):
+            raise ValueError(f"Line {line}: {label} is not a valid amount.")
+        if amount < 0:
+            raise ValueError(f"Line {line}: {label} can't be negative.")
+        return amount
+
+    for n, item in enumerate(raw_items, start=1):
+        if not isinstance(item, dict):
+            return None, f"Line {n} is not valid."
+        description = str(item.get('description') or '').strip()
+        part = parts.get(str(item.get('part'))) if item.get('part') else None
+        if not description and part:
+            description = part.name
+        if not description:
+            return None, f"Line {n} needs a description."
+        try:
+            quantity = int(item.get('quantity') or 0)
+        except (TypeError, ValueError):
+            return None, f"Line {n}: quantity must be a whole number."
+        if quantity < 1:
+            return None, f"Line {n}: quantity must be at least 1."
+        try:
+            unit_price = money(item.get('unit_price'), "the price", n)
+            discount = money(item.get('discount'), "the discount", n)
+            unit_cost = money(item.get('unit_cost'), "the cost", n, allow_blank=True)
+        except ValueError as exc:
+            return None, str(exc)
+        if discount > unit_price:
+            return None, f"Line {n}: the discount is more than the price."
+        try:
+            warranty = int(item.get('warranty_months') or 0)
+        except (TypeError, ValueError):
+            warranty = 0
+        rows.append({
+            'part': part,
+            'description': description[:255],
+            'part_number': (str(item.get('part_number') or '').strip() or (part.part_number if part else ''))[:100],
+            'brand': (str(item.get('brand') or '').strip() or (part.brand or '' if part else ''))[:100],
+            'quantity': quantity,
+            'unit_price': unit_price,
+            'discount': discount,
+            'unit_cost': None if part else unit_cost,
+            'warranty_months': max(warranty, 0),
+            'availability': str(item.get('availability') or '').strip()[:50],
+            'position': n,
+        })
+    return rows, None
+
+
+def _save_quotation(request, quotation=None):
+    data = request.data
+    serializer = QuotationSerializer(quotation, data=data, partial=quotation is not None)
+    if not serializer.is_valid():
+        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+    rows = None
+    if 'items' in data or quotation is None:
+        rows, error = _clean_quotation_items(data.get('items', []))
+        if error:
+            return Response({"error": error}, status=status.HTTP_400_BAD_REQUEST)
+        if quotation is None and not rows:
+            return Response({"error": "Add at least one item to the quotation."}, status=status.HTTP_400_BAD_REQUEST)
+
+    extra = {}
+    if quotation is None:
+        extra['quotation_number'] = _next_quotation_number()
+    validated = serializer.validated_data
+    if validated.get('discount') is not None and validated['discount'] < 0:
+        return Response({"error": "The discount can't be negative."}, status=status.HTTP_400_BAD_REQUEST)
+    # A linked customer is the authority for their name and phone, unless
+    # the editor sent its own (it may have been changed for this quotation).
+    customer = validated.get('customer')
+    if customer:
+        extra.setdefault('customer_name', validated.get('customer_name') or customer.display_name)
+        extra.setdefault('customer_phone', validated.get('customer_phone') or customer.phone or '')
+
+    quotation = serializer.save(**extra)
+    if rows is not None:
+        quotation.items.all().delete()
+        QuotationItem.objects.bulk_create([QuotationItem(quotation=quotation, **row) for row in rows])
+    quotation.recalculate()
+    quotation = Quotation.objects.prefetch_related('items__part').get(pk=quotation.pk)
+    return Response(QuotationSerializer(quotation).data, status=status.HTTP_201_CREATED if extra.get('quotation_number') else status.HTTP_200_OK)
+
+
+@api_view(['GET'])
+def get_quotations(request):
+    """Quotations, newest first; ?search= matches number, customer, phone,
+    vehicle or any quoted item."""
+    search = request.query_params.get('search', '').strip()
+    qs = Quotation.objects.prefetch_related('items__part')
+    if search:
+        qs = qs.filter(
+            Q(quotation_number__icontains=search) |
+            Q(customer_name__icontains=search) |
+            Q(customer_phone__icontains=search) |
+            Q(vehicle_number__icontains=search) |
+            Q(items__description__icontains=search) |
+            Q(items__part_number__icontains=search)
+        ).distinct()
+    return Response(QuotationSerializer(qs, many=True).data)
+
+
+@api_view(['GET'])
+def get_quotation(request, pk):
+    quotation = get_object_or_404(Quotation.objects.prefetch_related('items__part'), pk=pk)
+    return Response(QuotationSerializer(quotation).data)
+
+
+@api_view(['POST'])
+@transaction.atomic
+def create_quotation(request):
+    return _save_quotation(request)
+
+
+@api_view(['PATCH'])
+@transaction.atomic
+def update_quotation(request, pk):
+    """Edit a quotation; sending `items` replaces all its lines."""
+    return _save_quotation(request, get_object_or_404(Quotation, pk=pk))
+
+
+@api_view(['DELETE'])
+def delete_quotation(request, pk):
+    get_object_or_404(Quotation, pk=pk).delete()
+    return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+@api_view(['POST'])
+@transaction.atomic
+def quotation_to_pos(request, pk):
+    """
+    Open an accepted quotation as a POS cart, at the quoted prices, and mark it
+    sold. Catalogue parts come in as normal part lines (a quoted price below
+    the catalogue price arrives as a discount, above it as a raised price);
+    other lines come in as outside parts at their recorded cost. Stock is only
+    taken when the sale is completed in the POS; lines the shelf can't cover
+    are listed in `warnings`.
+    """
+    quotation = get_object_or_404(Quotation.objects.prefetch_related('items__part'), pk=pk)
+    cart_items, warnings = [], []
+    for item in quotation.items.all():
+        quoted = max(item.unit_price - item.discount, Decimal('0'))
+        if item.part:
+            part = item.part
+            catalogue = part.sell_price or Decimal('0')
+            if quoted >= catalogue:
+                sell_price, discount = quoted, Decimal('0')
+            else:
+                sell_price, discount = catalogue, catalogue - quoted
+            percent = round(float(discount) / float(sell_price) * 100, 2) if sell_price else 0
+            cart_items.append({
+                **PartSerializer(part).data,
+                'sell_price': float(sell_price),
+                'list_price': float(catalogue),
+                'quantity': item.quantity,
+                'discountAmount': float(discount),
+                'discountPercentInput': str(percent) if discount else "",
+                'warranty': item.warranty_months,
+            })
+            if part.stock_qty < item.quantity:
+                warnings.append(f"{part.name}: {part.stock_qty} in stock, {item.quantity} quoted.")
+        else:
+            cart_items.append({
+                'id': f"outside_{uuid.uuid4().hex}",
+                'item_type': 'OUTSIDE',
+                'name': item.description,
+                'sell_price': float(quoted),
+                'buy_price': float(item.unit_cost or 0),
+                'quantity': item.quantity,
+                'discountAmount': 0,
+                'discountPercentInput': "",
+                'warranty': item.warranty_months,
+            })
+            if item.unit_cost is None:
+                warnings.append(f"{item.description}: no buy price recorded — set it on the cart line.")
+    if quotation.discount and quotation.discount > 0:
+        warnings.append(f"The quotation's overall discount (Rs {quotation.discount:,.2f}) isn't on the cart — apply it on the lines.")
+
+    cart = ActiveCart.objects.create(
+        id=f"cart_quote_{uuid.uuid4().hex[:12]}",
+        customer_name=quotation.customer_name,
+        vehicle_number=quotation.vehicle_number,
+        customer=quotation.customer,
+        items=cart_items,
+        notes=f"From quotation {quotation.quotation_number}",
+    )
+    quotation.status = Quotation.STATUS_CONVERTED
+    quotation.converted_at = timezone.now()
+    quotation.save(update_fields=['status', 'converted_at', 'updated_at'])
+    return Response({"cart": ActiveCartSerializer(cart).data, "warnings": warnings})

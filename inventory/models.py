@@ -1027,3 +1027,112 @@ class VehicleInspection(models.Model):
 
     def __str__(self):
         return f"{self.inspection_number or 'Inspection'} - {self.vehicle_number}"
+
+
+# Standard terms printed on a new quotation; editable per quotation.
+DEFAULT_QUOTATION_TERMS = (
+    "Prices are in Sri Lankan Rupees and valid until the date shown.\n"
+    "Prices and availability may change after the validity date.\n"
+    "Items marked \"to order\" are subject to supplier availability.\n"
+    "Warranty applies only to items where it is stated, against manufacturing defects."
+)
+
+
+class Quotation(models.Model):
+    """
+    A price quotation for spare parts, given to a customer before they buy.
+    Nothing moves stock: a quotation only becomes a sale when it's sent to the
+    POS (to_pos), which opens it as a cart there. Customer details are copied
+    onto it so the printed copy stays as it was written.
+    """
+    STATUS_DRAFT = 'DRAFT'
+    STATUS_SENT = 'SENT'
+    STATUS_ACCEPTED = 'ACCEPTED'
+    STATUS_DECLINED = 'DECLINED'
+    STATUS_CONVERTED = 'CONVERTED'
+    STATUS_CHOICES = [
+        (STATUS_DRAFT, 'Draft'),
+        (STATUS_SENT, 'Sent'),
+        (STATUS_ACCEPTED, 'Accepted'),
+        (STATUS_DECLINED, 'Declined'),
+        (STATUS_CONVERTED, 'Sold'),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    quotation_number = models.CharField(max_length=20, unique=True, blank=True, help_text="Sequential, e.g. QT-0001")
+    customer = models.ForeignKey('Customer', on_delete=models.SET_NULL, null=True, blank=True, related_name='quotations')
+    customer_name = models.CharField(max_length=100, blank=True)
+    customer_phone = models.CharField(max_length=20, blank=True)
+    customer_address = models.TextField(blank=True)
+    # The vehicle the parts are for, when there is one ("fits KT-8352").
+    vehicle_number = models.CharField(max_length=20, blank=True)
+    make_model = models.CharField(max_length=100, blank=True)
+    date = models.DateField(default=timezone.localdate)
+    validity_days = models.PositiveIntegerField(default=14)
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default=STATUS_DRAFT)
+    # A discount on the whole quotation, after the line discounts.
+    discount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    notes = models.TextField(blank=True, help_text="Printed for the customer")
+    terms = models.TextField(blank=True, default=DEFAULT_QUOTATION_TERMS)
+    show_bank_details = models.BooleanField(default=False)
+    subtotal = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    total_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    converted_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-date', '-created_at']
+
+    @property
+    def valid_until(self):
+        from datetime import timedelta
+        return self.date + timedelta(days=self.validity_days) if self.date else None
+
+    @property
+    def is_expired(self):
+        """Past its validity while still waiting on the customer."""
+        return (self.status in (self.STATUS_DRAFT, self.STATUS_SENT)
+                and self.valid_until is not None and self.valid_until < timezone.localdate())
+
+    def recalculate(self):
+        """Totals from the lines — never taken from the client."""
+        from decimal import Decimal
+        subtotal = sum((item.line_total for item in self.items.all()), Decimal('0'))
+        self.subtotal = subtotal
+        self.total_amount = max(subtotal - (self.discount or 0), Decimal('0'))
+        self.save(update_fields=['subtotal', 'total_amount', 'updated_at'])
+
+    def __str__(self):
+        return f"{self.quotation_number} - {self.customer_name}"
+
+
+class QuotationItem(models.Model):
+    """One quoted line: a catalogue part, or a part we'd buy in to order."""
+    quotation = models.ForeignKey(Quotation, on_delete=models.CASCADE, related_name='items')
+    # SET_NULL: deleting a part from the catalogue keeps old quotations readable.
+    part = models.ForeignKey(Part, on_delete=models.SET_NULL, null=True, blank=True, related_name='quotation_items')
+    description = models.CharField(max_length=255)
+    part_number = models.CharField(max_length=100, blank=True)
+    brand = models.CharField(max_length=100, blank=True)
+    quantity = models.PositiveIntegerField(default=1)
+    unit_price = models.DecimalField(max_digits=10, decimal_places=2)
+    # Off each unit.
+    discount = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    # Internal only, never printed: what a non-catalogue part would cost us,
+    # so the quote shows its profit and the POS can bill it as an outside part.
+    unit_cost = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    warranty_months = models.PositiveIntegerField(default=0)
+    # Printed: "In stock", "2–3 days", "To order"...
+    availability = models.CharField(max_length=50, blank=True)
+    position = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ['position', 'id']
+
+    @property
+    def line_total(self):
+        return max((self.unit_price or 0) - (self.discount or 0), 0) * (self.quantity or 0)
+
+    def __str__(self):
+        return f"{self.description} x{self.quantity}"

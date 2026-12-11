@@ -314,6 +314,15 @@ export const createEstimate = async (data) => (await API.post("/estimates/create
 export const updateEstimate = async (id, data) => (await API.patch(`/estimates/${id}/update/`, data)).data;
 export const deleteEstimate = async (id) => await API.delete(`/estimates/${id}/delete/`);
 
+// Quotations (spare-parts price quotes for customers)
+export const fetchQuotations = async (search = '') =>
+  (await API.get("/quotations/", { params: search ? { search } : {} })).data;
+export const fetchQuotation = async (id) => (await API.get(`/quotations/${id}/`)).data;
+export const createQuotation = async (data) => (await API.post("/quotations/create/", data)).data;
+export const updateQuotation = async (id, data) => (await API.patch(`/quotations/${id}/update/`, data)).data;
+export const deleteQuotation = async (id) => await API.delete(`/quotations/${id}/delete/`);
+export const quotationToPos = async (id) => (await API.post(`/quotations/${id}/to-pos/`)).data;
+
 // --- VEHICLE INSPECTION SERVICES (inspection sheet and its printed report) ---
 // The create/update calls take a FormData built by the caller and set no
 // Content-Type, so axios supplies the multipart boundary itself — the same

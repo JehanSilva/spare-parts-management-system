@@ -16,7 +16,7 @@ from django.utils import timezone
 from datetime import timedelta
 from decimal import Decimal
 from .text import title_case_name
-from .models import InterchangeGroup, Part, Vehicle, Supplier, Sale, SaleItem, ActiveCart, Employee, Attendance, Payroll, Holiday, RestockRecord, Customer, CustomerVehicle, Estimate, RepairService, VehicleInspection, inspection_overall_rating, PurchaseOrder
+from .models import InterchangeGroup, Part, Vehicle, Supplier, Sale, SaleItem, ActiveCart, Employee, Attendance, Payroll, Holiday, RestockRecord, Customer, CustomerVehicle, Estimate, RepairService, VehicleInspection, inspection_overall_rating, PurchaseOrder, Quotation
 
 class PartMinimalAPITest(TestCase):
     def setUp(self):
@@ -4938,3 +4938,85 @@ class VehicleRegistryStatsTest(TestCase):
         self.assertAlmostEqual(cab['km_per_month'], 998, delta=5)
         self.assertEqual(stats['NEW-0001']['visits'], 0)
         self.assertIsNone(stats['NEW-0001']['km_per_month'])
+
+
+class QuotationAPITest(TestCase):
+    """Spare-parts quotations: numbering, totals, validation, sending to the POS."""
+
+    def setUp(self):
+        self.client = APIClient()
+        self.user = User.objects.create_user(username="quoter", password="password")
+        self.client.force_authenticate(user=self.user)
+        self.part = Part.objects.create(name="Brake Pads", part_number="BP-1", brand="Bosch",
+                                        buy_price=2000, sell_price=3000, stock_qty=1)
+        self.customer = Customer.objects.create(name="Nimal Perera", phone="0771112223")
+
+    def _create(self, **extra):
+        payload = {
+            "customer": self.customer.id, "vehicle_number": "CAB-1234", "validity_days": 7, "discount": "100",
+            "items": [
+                {"part": str(self.part.id), "quantity": 2, "unit_price": "2800", "discount": "0", "availability": "In stock"},
+                {"description": "Alternator", "quantity": 1, "unit_price": "15000", "discount": "500", "unit_cost": "11000", "availability": "To order"},
+            ],
+            **extra,
+        }
+        return self.client.post(reverse('create_quotation'), payload, format='json')
+
+    def test_create_numbers_and_totals(self):
+        res = self._create()
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED, res.data)
+        self.assertEqual(res.data['quotation_number'], 'QT-0001')
+        self.assertEqual(res.data['customer_name'], 'Nimal Perera')
+        self.assertEqual(Decimal(res.data['subtotal']), Decimal('20100'))   # 2×2800 + 14500
+        self.assertEqual(Decimal(res.data['total_amount']), Decimal('20000'))
+        first = res.data['items'][0]
+        self.assertEqual(first['description'], 'Brake Pads')            # filled from the part
+        self.assertEqual(first['part_number'], 'BP-1')
+        self.assertEqual(first['brand'], 'Bosch')
+        self.assertEqual(res.data['status'], 'DRAFT')
+        self.assertFalse(res.data['is_expired'])
+        self.assertEqual(self._create().data['quotation_number'], 'QT-0002')
+        self.part.refresh_from_db()
+        self.assertEqual(self.part.stock_qty, 1)                         # a quote never moves stock
+
+    def test_validation(self):
+        self.assertEqual(self._create(items=[]).status_code, status.HTTP_400_BAD_REQUEST)
+        bad = self._create(items=[{"description": "X", "quantity": 1, "unit_price": "100", "discount": "200"}])
+        self.assertEqual(bad.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(Quotation.objects.count(), 0)
+
+    def test_update_replaces_items_and_status(self):
+        qid = self._create().data['id']
+        res = self.client.patch(reverse('update_quotation', args=[qid]), {
+            "status": "SENT", "items": [{"description": "Wiper", "quantity": 3, "unit_price": "500"}],
+        }, format='json')
+        self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
+        self.assertEqual(res.data['status'], 'SENT')
+        self.assertEqual(len(res.data['items']), 1)
+        self.assertEqual(Decimal(res.data['total_amount']), Decimal('1400'))  # 1500 − 100 overall
+        # A header-only edit keeps the lines.
+        res = self.client.patch(reverse('update_quotation', args=[qid]), {"notes": "Call first"}, format='json')
+        self.assertEqual(len(res.data['items']), 1)
+
+    def test_search(self):
+        self._create()
+        self.assertEqual(len(self.client.get(reverse('get_quotations'), {'search': 'alternator'}).data), 1)
+        self.assertEqual(len(self.client.get(reverse('get_quotations'), {'search': 'zzz'}).data), 0)
+
+    def test_to_pos(self):
+        qid = self._create().data['id']
+        res = self.client.post(reverse('quotation_to_pos', args=[qid]))
+        self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
+        cart = ActiveCart.objects.get()
+        self.assertEqual(cart.customer_id, self.customer.id)
+        self.assertEqual(cart.vehicle_number, 'CAB-1234')
+        part_line = next(i for i in cart.items if i.get('item_type') != 'OUTSIDE')
+        # Quoted 2800 under a 3000 catalogue price: a 200 discount.
+        self.assertEqual(part_line['sell_price'], 3000.0)
+        self.assertEqual(part_line['discountAmount'], 200.0)
+        outside = next(i for i in cart.items if i.get('item_type') == 'OUTSIDE')
+        self.assertEqual(outside['sell_price'], 14500.0)
+        self.assertEqual(outside['buy_price'], 11000.0)
+        self.assertTrue(any('in stock' in w for w in res.data['warnings']))
+        self.assertTrue(any('overall discount' in w for w in res.data['warnings']))
+        self.assertEqual(Quotation.objects.get().status, 'CONVERTED')

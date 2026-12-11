@@ -22,6 +22,8 @@ import InsightsPage from "./pages/InsightsPage";
 import OptionsPage from "./pages/OptionsPage";
 import EstimatePage from "./pages/EstimatePage";
 import EstimateListPage from "./pages/EstimateListPage";
+import QuotationPage from "./pages/QuotationPage";
+import QuotationListPage from "./pages/QuotationListPage";
 import PurchaseOrdersPage from "./pages/PurchaseOrdersPage";
 import SupplierPaymentsPage from "./pages/SupplierPaymentsPage";
 import InspectionPage from "./pages/InspectionPage";
@@ -176,6 +178,30 @@ const AppRoutes = () => (
         element={
           <PrivateRoute>
             <SupplierPaymentsPage />
+          </PrivateRoute>
+        }
+      />
+      <Route
+        path="/quotations"
+        element={
+          <PrivateRoute>
+            <QuotationListPage />
+          </PrivateRoute>
+        }
+      />
+      <Route
+        path="/quotations/new"
+        element={
+          <PrivateRoute>
+            <QuotationPage />
+          </PrivateRoute>
+        }
+      />
+      <Route
+        path="/quotations/:id"
+        element={
+          <PrivateRoute>
+            <QuotationPage />
           </PrivateRoute>
         }
       />

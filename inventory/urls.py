@@ -77,6 +77,13 @@ urlpatterns = [
     path('repairs/services/<int:pk>/update/', views.update_repair_service, name='update_repair_service'),
     path('repairs/services/<int:pk>/delete/', views.delete_repair_service, name='delete_repair_service'),
 
+    # Quotations (spare-parts price quotes for customers)
+    path('quotations/', views.get_quotations, name='get_quotations'),
+    path('quotations/create/', views.create_quotation, name='create_quotation'),
+    path('quotations/<uuid:pk>/', views.get_quotation, name='get_quotation'),
+    path('quotations/<uuid:pk>/update/', views.update_quotation, name='update_quotation'),
+    path('quotations/<uuid:pk>/delete/', views.delete_quotation, name='delete_quotation'),
+    path('quotations/<uuid:pk>/to-pos/', views.quotation_to_pos, name='quotation_to_pos'),
     # Estimates (insurance claim repair estimates)
     path('estimates/', views.get_estimates, name='get_estimates'),
     path('estimates/create/', views.create_estimate, name='create_estimate'),

@@ -1,6 +1,7 @@
 import React from "react";
 import logo from "../assets/logo.png";
 import { invoiceBankRows } from "./bankDetails";
+import { useSettings } from "../context/SettingsContext";
 
 /**
  * Printable A4 spare-parts quotation on the NSS Auto Engineers letterhead,
@@ -29,6 +30,8 @@ export const QUOTATION_STATUS = {
 export const quotationLineTotal = (item) => Math.max(num(item.unit_price) - num(item.discount), 0) * (parseInt(item.quantity, 10) || 0);
 
 const QuotationDocument = ({ quotation, invoiceAccounts }) => {
+  // Signature uploaded in Options; without one the line is left blank to sign.
+  const { signatureUrl } = useSettings();
   if (!quotation) return null;
   const {
     quotation_number, date, valid_until, customer_name, customer_phone, customer_address,
@@ -199,6 +202,9 @@ const QuotationDocument = ({ quotation, invoiceAccounts }) => {
           Thank you for your enquiry. Please quote No. {quotation_number || "—"} when placing your order.
         </p>
         <div className="text-center">
+          {signatureUrl && (
+            <img src={signatureUrl} alt="" crossOrigin="anonymous" className="w-36 h-auto mx-auto mb-0.5" />
+          )}
           <div className="w-48 border-t border-gray-400 pt-1 text-[10px] text-gray-600">Authorised signature</div>
         </div>
       </div>

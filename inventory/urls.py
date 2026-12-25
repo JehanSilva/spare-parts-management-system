@@ -35,6 +35,7 @@ urlpatterns = [
     path('supplier-cheques/<int:pk>/update/', views.update_supplier_cheque, name='update_supplier_cheque'),
     path('supplier-cheques/<int:pk>/status/', views.set_supplier_cheque_status, name='set_supplier_cheque_status'),
     path('supplier-cheques/<int:pk>/delete/', views.delete_supplier_cheque, name='delete_supplier_cheque'),
+    path('settings/signature/', views.authorised_signature, name='authorised_signature'),
     path('cheque-banks/', views.get_cheque_banks, name='get_cheque_banks'),
     path('cheque-banks/add/', views.add_cheque_bank, name='add_cheque_bank'),
     path('cheque-banks/<int:pk>/update/', views.update_cheque_bank, name='update_cheque_bank'),

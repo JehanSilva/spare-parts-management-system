@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import EstimateDocument, {
   ESTIMATE_SECTIONS,
   rowTotal,
@@ -372,6 +372,9 @@ const EstimatePage = () => {
   // /estimates/new (building a fresh one).
   const { id } = useParams();
   const navigate = useNavigate();
+  // /estimates/new?supplementary=<id>: a supplementary estimate under that one.
+  const [searchParams] = useSearchParams();
+  const supplementaryOf = id ? null : searchParams.get("supplementary");
 
   const today = shopToday();
   const blankEstimate = useCallback(
@@ -403,7 +406,9 @@ const EstimatePage = () => {
   // been saved, so a second Save updates it instead of creating a duplicate.
   const [savedId, setSavedId] = useState(id || null);
   const [estimateNumber, setEstimateNumber] = useState("");
-  const [loading, setLoading] = useState(Boolean(id));
+  // Supplementary estimates already written under this (main) estimate.
+  const [supplementaries, setSupplementaries] = useState([]);
+  const [loading, setLoading] = useState(Boolean(id || supplementaryOf));
   const [saving, setSaving] = useState(false);
   const [showPreview, setShowPreview] = useState(true);
   // The preview sheet (794px A4) shrinks to fit its box — 0.62 on a desktop,
@@ -452,7 +457,53 @@ const EstimatePage = () => {
 
   useEffect(() => {
     const current = id || null;
-    if (current === loadedIdRef.current) {
+    // A new supplementary: start from the main estimate's claim details, but
+    // none of its lines — those are already on the original sheet.
+    if (!current && supplementaryOf) {
+      if (!loadedIdRef.current && estimateRef.current.parentId === supplementaryOf) {
+        setLoading(false);
+        return;
+      }
+      let cancelled = false;
+      setLoading(true);
+      fetchEstimate(supplementaryOf)
+        .then((parent) => {
+          if (cancelled) return;
+          if (parent.parent) {
+            setAlertInfo({ type: "error", message: "A supplementary estimate can only be added to a main estimate." });
+            navigate(`/estimates/${parent.id}`, { replace: true });
+            return;
+          }
+          const fresh = {
+            ...fromEstimateRecord(parent),
+            date: today,
+            notes: "",
+            sections: blankSections(),
+            parentId: parent.id,
+            parentNumber: parent.estimate_number || "",
+            parentDate: parent.date || "",
+            isSupplementary: true,
+          };
+          loadedIdRef.current = null;
+          savedFingerprintRef.current = fingerprint(fresh);
+          setEstimate(fresh);
+          setSavedId(null);
+          setEstimateNumber("");
+          setSupplementaries([]);
+        })
+        .catch(() => {
+          if (!cancelled) navigate("/estimates", { replace: true });
+        })
+        .finally(() => {
+          if (!cancelled) setLoading(false);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+    // On /estimates/new, a form still holding a supplementary's details
+    // (arrived from /estimates/new?supplementary=…) has to be reset too.
+    if (current === loadedIdRef.current && (current || !estimateRef.current.parentId)) {
       // The form already holds this record — this fires after saving a new
       // estimate redirects to its own URL. Refetching would swap the form out
       // for a loading skeleton, which would also blank the print copy.
@@ -467,6 +518,7 @@ const EstimatePage = () => {
       setEstimate(blank);
       setSavedId(null);
       setEstimateNumber("");
+      setSupplementaries([]);
       setLoading(false);
       return;
     }
@@ -481,6 +533,7 @@ const EstimatePage = () => {
         savedFingerprintRef.current = fingerprint(loaded);
         setEstimate(loaded);
         setEstimateNumber(record.estimate_number || "");
+        setSupplementaries(record.supplementaries || []);
         setSavedId(record.id);
       })
       .catch(() => {
@@ -492,7 +545,7 @@ const EstimatePage = () => {
     return () => {
       cancelled = true;
     };
-  }, [id, navigate, blankEstimate]);
+  }, [id, supplementaryOf, navigate, blankEstimate, today]);
 
   const setField = (field, value) => setEstimate((prev) => ({ ...prev, [field]: value }));
   // Switching to a customer addressee starts from the vehicle owner's details,
@@ -626,6 +679,7 @@ const EstimatePage = () => {
         : await createEstimate(payload);
 
       setEstimateNumber(record.estimate_number || "");
+      setSupplementaries(record.supplementaries || []);
       // Before the URL change below, so the blocker doesn't hold it back.
       savedFingerprintRef.current = fingerprint(savedSnapshot);
       if (!savedId) {
@@ -637,7 +691,7 @@ const EstimatePage = () => {
       }
       setAlertInfo({
         type: "success",
-        message: `Estimate ${record.estimate_number || ""} saved.`.replace("  ", " "),
+        message: `${record.parent ? "Supplementary estimate" : "Estimate"} ${record.estimate_number || ""} saved.`.replace("  ", " "),
       });
       return record;
     } catch (err) {
@@ -689,6 +743,11 @@ const EstimatePage = () => {
       firstRegisteredDate: estimate.firstRegisteredDate,
       registrationNumber: estimate.registrationNumber,
       chassisNumber: estimate.chassisNumber,
+      // Clearing an unsaved supplementary keeps it a supplementary.
+      parentId: estimate.parentId,
+      parentNumber: estimate.parentNumber,
+      parentDate: estimate.parentDate,
+      isSupplementary: estimate.isSupplementary,
     };
     // Measured against a blank estimate, not the cleared form: a kept plate is
     // enough to save, so leaving without saving it should still ask.
@@ -764,13 +823,22 @@ const EstimatePage = () => {
               </div>
               <div>
                 <h1 className="text-3xl font-extrabold text-gray-900 tracking-tight">
-                  {savedId ? "Edit Estimate" : "New Estimate"}
+                  {savedId ? "Edit" : "New"} {estimate.isSupplementary ? "Supplementary Estimate" : "Estimate"}
                   {estimateNumber && (
                     <span className="ml-3 align-middle text-sm font-bold text-gray-400 tracking-normal">
                       {estimateNumber}
                     </span>
                   )}
                 </h1>
+                {estimate.isSupplementary && estimate.parentId && (
+                  <p className="mt-1 text-sm font-semibold text-violet-700">
+                    Supplementary to{" "}
+                    <Link to={`/estimates/${estimate.parentId}`} className="underline hover:text-violet-900">
+                      {estimate.parentNumber || "the original estimate"}
+                    </Link>
+                    {" "}— add only the extra work; the original lines stay on that estimate.
+                  </p>
+                )}
                 <p className="text-gray-500 mt-0.5">
                   Build a repair estimate for an insurance claim or a customer on the NSS Auto Engineers letterhead.
                 </p>
@@ -806,6 +874,39 @@ const EstimatePage = () => {
               </button>
             </div>
           </div>
+
+          {/* Supplementary estimates belong to a saved main estimate. */}
+          {savedId && !estimate.isSupplementary && (
+            <div className="bg-violet-50 border border-violet-200 rounded-2xl p-4 mb-6 flex flex-col sm:flex-row sm:items-center gap-3">
+              <div className="flex-1 min-w-0">
+                <p className="font-bold text-violet-900 text-sm">Supplementary estimates</p>
+                {supplementaries.length === 0 ? (
+                  <p className="text-xs text-violet-700 mt-0.5">
+                    Found more work after sending this estimate? Add it on a supplementary estimate.
+                  </p>
+                ) : (
+                  <div className="flex flex-wrap gap-2 mt-1.5">
+                    {supplementaries.map((sup) => (
+                      <Link
+                        key={sup.id}
+                        to={`/estimates/${sup.id}`}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-violet-200 text-xs font-bold text-violet-800 hover:border-violet-400"
+                      >
+                        {sup.estimate_number}
+                        <span className="font-semibold text-gray-500">LKR {formatAmount(sup.total_amount)}</span>
+                      </Link>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <button
+                onClick={() => navigate(`/estimates/new?supplementary=${savedId}`)}
+                className="shrink-0 justify-center whitespace-nowrap px-4 py-2.5 bg-violet-700 text-white rounded-xl font-bold text-sm hover:bg-violet-800 transition flex items-center gap-2"
+              >
+                <Plus size={16} /> Add Supplementary
+              </button>
+            </div>
+          )}
 
           {/* ── CLAIM DETAILS ─────────────────────────────────────────── */}
           <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-6 mb-6">

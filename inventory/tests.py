@@ -1720,6 +1720,61 @@ class EstimateAPITest(TestCase):
         response = self.client.post(self.create_url, self._payload(), format='json')
         self.assertEqual(response.data['addressed_to'], 'INSURANCE')
 
+    # --- Supplementary estimates ---------------------------------------------
+    def _create(self, **overrides):
+        response = self.client.post(self.create_url, self._payload(**overrides), format='json')
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
+        return response.data
+
+    def test_supplementary_is_numbered_after_its_parent(self):
+        parent = self._create()
+        first = self._create(parent=parent['id'])
+        second = self._create(parent=parent['id'])
+        self.assertEqual(first['estimate_number'], "EST-0001-S1")
+        self.assertEqual(second['estimate_number'], "EST-0001-S2")
+        self.assertTrue(first['is_supplementary'])
+        self.assertEqual(first['parent_number'], "EST-0001")
+        # Main estimates keep their own sequence.
+        self.assertEqual(self._create()['estimate_number'], "EST-0002")
+        # The parent lists its supplementaries, in order.
+        detail = self.client.get(reverse('get_estimate', args=[parent['id']])).data
+        self.assertEqual([s['estimate_number'] for s in detail['supplementaries']], ["EST-0001-S1", "EST-0001-S2"])
+
+    def test_supplementary_falls_back_to_the_parents_vehicle(self):
+        parent = self._create()
+        child = self._create(parent=parent['id'], vehicle_number="")
+        self.assertEqual(child['vehicle_number'], "DEA-0778")
+        self.assertEqual(child['vehicle'], parent['vehicle'])
+
+    def test_no_supplementary_of_a_supplementary(self):
+        parent = self._create()
+        child = self._create(parent=parent['id'])
+        response = self.client.post(self.create_url, self._payload(parent=child['id']), format='json')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_parent_with_supplementaries_cannot_be_deleted(self):
+        parent = self._create()
+        child = self._create(parent=parent['id'])
+        response = self.client.delete(reverse('delete_estimate', args=[parent['id']]))
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("EST-0001-S1", response.data['error'])
+        self.assertEqual(self.client.delete(reverse('delete_estimate', args=[child['id']])).status_code, 204)
+        self.assertEqual(self.client.delete(reverse('delete_estimate', args=[parent['id']])).status_code, 204)
+
+    def test_update_cannot_change_the_parent(self):
+        parent = self._create()
+        other = self._create()
+        child = self._create(parent=parent['id'])
+        self.client.patch(reverse('update_estimate', args=[child['id']]), {"parent": other['id']}, format='json')
+        self.assertEqual(str(Estimate.objects.get(pk=child['id']).parent_id), parent['id'])
+
+    def test_search_by_parent_number_finds_supplementaries(self):
+        parent = self._create()
+        child = self._create(parent=parent['id'])
+        self._create()
+        found = {e['id'] for e in self.client.get(self.list_url, {"search": "EST-0001"}).data}
+        self.assertEqual(found, {parent['id'], child['id']})
+
     def test_customer_addressee_round_trips_and_is_searchable(self):
         response = self.client.post(self.create_url, self._payload(
             insurance_company="", addressed_to="CUSTOMER",
@@ -5020,3 +5075,48 @@ class QuotationAPITest(TestCase):
         self.assertTrue(any('in stock' in w for w in res.data['warnings']))
         self.assertTrue(any('overall discount' in w for w in res.data['warnings']))
         self.assertEqual(Quotation.objects.get().status, 'CONVERTED')
+
+
+@override_settings(
+    # Same as InspectionMultipartSaveTest: never upload to the live Cloudinary account.
+    MEDIA_ROOT=tempfile.mkdtemp(),
+    STORAGES={
+        "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+        "staticfiles": {"BACKEND": "django.core.files.storage.StaticFilesStorage"},
+    },
+)
+class AuthorisedSignatureTest(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.user = User.objects.create_user(username="sig", password="password")
+        self.client.force_authenticate(user=self.user)
+        self.url = reverse('authorised_signature')
+
+    def _png(self, name="sig.png"):
+        return SimpleUploadedFile(name, TINY_PNG, content_type='image/png')
+
+    def test_starts_empty(self):
+        self.assertIsNone(self.client.get(self.url).data['url'])
+
+    def test_upload_replace_and_remove(self):
+        first = self.client.post(self.url, {"signature": self._png()}, format='multipart')
+        self.assertEqual(first.status_code, 200, first.data)
+        self.assertIn('/signatures/', first.data['url'])
+        second = self.client.post(self.url, {"signature": self._png("new.png")}, format='multipart')
+        self.assertIn('new', second.data['url'])
+        self.assertEqual(self.client.get(self.url).data['url'], second.data['url'])
+        self.assertIsNone(self.client.delete(self.url).data['url'])
+        self.assertIsNone(self.client.get(self.url).data['url'])
+
+    def test_can_be_switched_off_and_on(self):
+        self.assertTrue(self.client.get(self.url).data['enabled'])
+        off = self.client.patch(self.url, {"enabled": False}, format='json')
+        self.assertEqual(off.status_code, 200)
+        self.assertFalse(self.client.get(self.url).data['enabled'])
+        self.assertTrue(self.client.patch(self.url, {"enabled": True}, format='json').data['enabled'])
+        self.assertEqual(self.client.patch(self.url, {"enabled": "yes"}, format='json').status_code, 400)
+
+    def test_rejects_non_images_and_missing_file(self):
+        text = SimpleUploadedFile("sig.txt", b"hello", content_type='text/plain')
+        self.assertEqual(self.client.post(self.url, {"signature": text}, format='multipart').status_code, 400)
+        self.assertEqual(self.client.post(self.url, {}, format='multipart').status_code, 400)

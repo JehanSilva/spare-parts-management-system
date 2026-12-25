@@ -290,6 +290,23 @@ class SaleSerializer(serializers.ModelSerializer):
 # --- 5b. ESTIMATE (insurance claim repair estimate) ---
 class EstimateSerializer(serializers.ModelSerializer):
     vehicle_details = CustomerVehicleSerializer(source='vehicle', read_only=True)
+    parent_number = serializers.CharField(source='parent.estimate_number', read_only=True, default=None)
+    parent_date = serializers.DateField(source='parent.date', read_only=True, default=None)
+    is_supplementary = serializers.BooleanField(read_only=True)
+    supplementaries = serializers.SerializerMethodField()
+
+    def get_supplementaries(self, obj):
+        # Summary only — enough for the list page and the builder to link to them.
+        return [
+            {
+                'id': str(s.id),
+                'estimate_number': s.estimate_number,
+                'date': s.date,
+                'total_amount': s.total_amount,
+                'has_pending_quotation': s.has_pending_quotation,
+            }
+            for s in sorted(obj.supplementaries.all(), key=lambda s: s.created_at)
+        ]
 
     class Meta:
         model = Estimate
@@ -300,6 +317,7 @@ class EstimateSerializer(serializers.ModelSerializer):
             'date', 'validity_days',
             'owner_name', 'owner_phone', 'owner_address', 'notes', 'show_bank_details', 'sections',
             'total_amount', 'has_pending_quotation', 'created_at', 'updated_at',
+            'parent', 'parent_number', 'parent_date', 'is_supplementary', 'supplementaries',
         ]
         # All derived server-side: the reference number is allocated on create,
         # the vehicle link is resolved from the plate, and the total (plus the

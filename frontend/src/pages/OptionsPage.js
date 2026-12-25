@@ -1,7 +1,15 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useSettings, BILLING_METHODS } from "../context/SettingsContext";
-import { fetchChequeBanks, createChequeBank, updateChequeBank, deleteChequeBank } from "../services/api";
+import {
+  fetchChequeBanks,
+  createChequeBank,
+  updateChequeBank,
+  deleteChequeBank,
+  uploadSignature,
+  deleteSignature,
+  setSignatureEnabled,
+} from "../services/api";
 import { apiErrorMessage } from "../components/apiErrorMessage";
 import ConfirmModal from "../components/ConfirmModal";
 import {
@@ -16,6 +24,8 @@ import {
   Check,
   ArrowLeft,
   Info,
+  Upload,
+  PenLine,
 } from "lucide-react";
 
 // --- One selectable choice within a setting ---
@@ -280,6 +290,135 @@ const BankAccounts = () => {
   );
 };
 
+// --- Authorised signature printed on documents (shared, stored on Cloudinary) ---
+const AuthorisedSignature = () => {
+  const { signature, setSignature } = useSettings();
+  const signatureUrl = signature.url;
+  const fromServer = (data) => setSignature({ url: data.url || null, enabled: data.enabled !== false });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [confirmRemove, setConfirmRemove] = useState(false);
+  const inputRef = React.useRef(null);
+
+  const onPick = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = ""; // so picking the same file again still fires
+    if (!file) return;
+    if (!/^image\/(png|jpeg|webp)$/.test(file.type)) return setError("Choose a PNG, JPG or WEBP image.");
+    if (file.size > 5 * 1024 * 1024) return setError("The image is too large (5 MB max).");
+    setError("");
+    setBusy(true);
+    try {
+      fromServer(await uploadSignature(file));
+    } catch (err) {
+      setError(apiErrorMessage(err, "Could not upload the signature."));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onToggle = async () => {
+    setError("");
+    setBusy(true);
+    try {
+      fromServer(await setSignatureEnabled(!signature.enabled));
+    } catch (err) {
+      setError(apiErrorMessage(err, "Could not change the setting."));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onRemove = async () => {
+    setConfirmRemove(false);
+    setBusy(true);
+    try {
+      fromServer(await deleteSignature());
+    } catch (err) {
+      setError(apiErrorMessage(err, "Could not remove the signature."));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="flex flex-col sm:flex-row sm:items-center gap-5">
+      <ConfirmModal
+        isOpen={confirmRemove}
+        title="Remove the signature?"
+        message="Documents will print a blank signature line until a new one is uploaded."
+        onConfirm={onRemove}
+        onCancel={() => setConfirmRemove(false)}
+      />
+      {/* Checkerboard-free white box: what it will look like on paper. */}
+      <div className="w-full sm:w-72 h-32 shrink-0 rounded-xl border-2 border-dashed border-gray-200 bg-white flex items-center justify-center p-3">
+        {busy ? (
+          <Loader2 size={22} className="animate-spin text-gray-400" />
+        ) : signatureUrl ? (
+          <img
+            src={signatureUrl}
+            alt="Authorised signature"
+            className={`max-h-full max-w-full object-contain transition-opacity ${signature.enabled ? "" : "opacity-30 grayscale"}`}
+          />
+        ) : (
+          <div className="text-center text-gray-400">
+            <PenLine size={22} className="mx-auto mb-1" />
+            <p className="text-xs font-semibold">No signature uploaded</p>
+          </div>
+        )}
+      </div>
+      <div className="flex-1 min-w-0 space-y-2">
+        <p className="text-sm text-gray-600">
+          Use a PNG with a transparent or white background for the cleanest print. It is printed on estimates,
+          vehicle inspection reports and quotations.
+        </p>
+        {signatureUrl && (
+          <button
+            type="button"
+            onClick={onToggle}
+            disabled={busy}
+            role="switch"
+            aria-checked={signature.enabled}
+            className={`flex items-center gap-2 px-3 py-2 rounded-lg border text-sm font-bold transition-colors disabled:opacity-60 ${
+              signature.enabled
+                ? "bg-emerald-50 border-emerald-300 text-emerald-700"
+                : "bg-white border-gray-200 text-gray-500 hover:bg-gray-50"
+            }`}
+            title={signature.enabled ? "Printed on documents. Click to stop." : "Print the signature on documents"}
+          >
+            <span className={`relative inline-block w-8 h-[18px] rounded-full transition-colors ${signature.enabled ? "bg-emerald-500" : "bg-gray-300"}`}>
+              <span className={`absolute top-0.5 w-3.5 h-3.5 rounded-full bg-white shadow transition-all ${signature.enabled ? "left-4" : "left-0.5"}`} />
+            </span>
+            {signature.enabled ? "On documents" : "Off — documents print a blank line to sign"}
+          </button>
+        )}
+        <div className="flex flex-wrap gap-2">
+          <input ref={inputRef} type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={onPick} />
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => inputRef.current?.click()}
+            className="flex items-center gap-2 px-4 py-2 rounded-xl bg-gray-900 text-white text-sm font-bold hover:bg-gray-800 disabled:opacity-60"
+          >
+            <Upload size={15} /> {signatureUrl ? "Replace signature" : "Upload signature"}
+          </button>
+          {signatureUrl && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setConfirmRemove(true)}
+              className="flex items-center gap-2 px-4 py-2 rounded-xl border border-gray-200 text-sm font-bold text-gray-600 hover:bg-red-50 hover:text-red-700 hover:border-red-200 disabled:opacity-60"
+            >
+              <Trash2 size={15} /> Remove
+            </button>
+          )}
+        </div>
+        {error && <p className="text-xs font-semibold text-red-600">{error}</p>}
+      </div>
+    </div>
+  );
+};
+
 const OptionsPage = () => {
   const { billingMethod, setBillingMethod } = useSettings();
 
@@ -333,6 +472,14 @@ const OptionsPage = () => {
           desc="Your business bank accounts. Switch on “On invoices” for the account(s) customers should pay into — each one switched on is printed on invoices and on estimates that include bank details. They're also the choices for a cheque's bank in Supplier Payments, where cheque books are tracked against them. Saved for everyone using the system."
         >
           <BankAccounts />
+        </SettingGroup>
+
+        {/* --- Authorised signature --- */}
+        <SettingGroup
+          title="Authorised Signature"
+          desc="The signature printed on documents. Uploaded once and saved for everyone using the system."
+        >
+          <AuthorisedSignature />
         </SettingGroup>
 
         <div className="flex items-start gap-3 text-sm text-gray-500 bg-white border border-gray-100 rounded-2xl p-5">

@@ -17,6 +17,8 @@ import {
   Link2,
   Link2Off,
   Clock,
+  CornerDownRight,
+  FilePlus2,
 } from "lucide-react";
 
 // Who an estimate is written to: the customer's name or the insurer.
@@ -78,7 +80,7 @@ const EstimateListPage = () => {
       setEstimates((prev) => prev.filter((e) => e.id !== target.id));
       setAlertInfo({
         type: "success",
-        message: `Estimate ${target.estimate_number} deleted.`,
+        message: `${target.parent ? "Supplementary estimate" : "Estimate"} ${target.estimate_number} deleted.`,
       });
     } catch (error) {
       setAlertInfo({
@@ -91,6 +93,28 @@ const EstimateListPage = () => {
   };
 
   const openEstimate = (estimate) => navigate(`/estimates/${estimate.id}`);
+  const addSupplementary = (estimate) => navigate(`/estimates/new?supplementary=${estimate.id}`);
+
+  // Each main estimate is followed by its supplementaries. A supplementary
+  // whose main estimate isn't in these results (a search hit) stands alone.
+  const shownIds = new Set(estimates.map((e) => e.id));
+  const rows = estimates.flatMap((estimate) => {
+    if (estimate.parent) {
+      return shownIds.has(estimate.parent) ? [] : [{ estimate, nested: false }];
+    }
+    const children = estimates
+      .filter((e) => e.parent === estimate.id)
+      .sort((a, b) => new Date(a.created_at) - new Date(b.created_at))
+      .map((child) => ({ estimate: child, nested: true }));
+    return [{ estimate, nested: false }, ...children];
+  });
+
+  const SupplementaryTag = ({ estimate, nested }) =>
+    estimate.parent ? (
+      <span className="inline-flex items-center gap-1 text-[10px] font-bold bg-violet-100 text-violet-700 px-2 py-0.5 rounded-full whitespace-nowrap">
+        Supplementary{!nested && estimate.parent_number ? ` to ${estimate.parent_number}` : ""}
+      </span>
+    ) : null;
 
   // The plate is auto-registered on save, so an unlinked estimate only happens
   // when the vehicle was later removed from the registry.
@@ -206,10 +230,10 @@ const EstimateListPage = () => {
           <>
             {/* Mobile: cards */}
             <div className="md:hidden space-y-4">
-              {estimates.map((estimate) => (
+              {rows.map(({ estimate, nested }) => (
                 <div
                   key={estimate.id}
-                  className="bg-white rounded-2xl border border-gray-100 shadow-sm p-5"
+                  className={`bg-white rounded-2xl border shadow-sm p-5 ${nested ? "ml-6 border-violet-200" : "border-gray-100"}`}
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
@@ -217,6 +241,7 @@ const EstimateListPage = () => {
                         <span className="text-xs font-bold text-gray-400">
                           {estimate.estimate_number}
                         </span>
+                        <SupplementaryTag estimate={estimate} nested={nested} />
                         <VehicleLink estimate={estimate} />
                       </div>
                       <h3 className="text-lg font-bold text-gray-900 tracking-wide mt-1 truncate">
@@ -255,6 +280,15 @@ const EstimateListPage = () => {
                     >
                       <Pencil size={12} /> Open &amp; Edit
                     </button>
+                    {!estimate.parent && (
+                      <button
+                        onClick={() => addSupplementary(estimate)}
+                        className="flex items-center gap-1.5 text-xs font-bold text-violet-700 bg-violet-50 hover:bg-violet-100 px-3 py-2 rounded-lg transition-colors"
+                        title="Add a supplementary estimate for extra work"
+                      >
+                        <FilePlus2 size={12} /> Supplementary
+                      </button>
+                    )}
                     <button
                       onClick={() => setEstimateToDelete(estimate)}
                       className="p-2 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
@@ -281,14 +315,24 @@ const EstimateListPage = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100">
-                  {estimates.map((estimate) => (
+                  {rows.map(({ estimate, nested }) => (
                     <tr
                       key={estimate.id}
                       onClick={() => openEstimate(estimate)}
-                      className="hover:bg-gray-50 transition-colors cursor-pointer"
+                      className={`transition-colors cursor-pointer ${nested ? "bg-violet-50/40 hover:bg-violet-50" : "hover:bg-gray-50"}`}
                     >
                       <td className="px-5 py-4 font-bold text-gray-700 whitespace-nowrap">
-                        {estimate.estimate_number}
+                        <div className={`flex items-center gap-1.5 ${nested ? "pl-4" : ""}`}>
+                          {nested && <CornerDownRight size={14} className="text-violet-400 shrink-0" />}
+                          <div>
+                            {estimate.estimate_number}
+                            {estimate.parent && (
+                              <div className="mt-0.5">
+                                <SupplementaryTag estimate={estimate} nested={nested} />
+                              </div>
+                            )}
+                          </div>
+                        </div>
                       </td>
                       <td className="px-5 py-4">
                         <div className="flex items-center gap-2">
@@ -333,6 +377,18 @@ const EstimateListPage = () => {
                       </td>
                       <td className="px-5 py-4">
                         <div className="flex items-center justify-end gap-1.5">
+                          {!estimate.parent && (
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                addSupplementary(estimate);
+                              }}
+                              className="flex items-center gap-1 text-xs font-semibold text-violet-700 bg-violet-50 hover:bg-violet-100 px-3 py-1.5 rounded-full transition-colors whitespace-nowrap"
+                              title="Add a supplementary estimate for extra work"
+                            >
+                              <Plus size={12} /> Supplementary
+                            </button>
+                          )}
                           <button
                             onClick={(e) => {
                               e.stopPropagation();

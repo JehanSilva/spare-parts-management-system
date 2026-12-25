@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from "react";
-import { fetchChequeBanks } from "../services/api";
+import { fetchChequeBanks, fetchSignature } from "../services/api";
 
 // App-wide preferences that are per-device rather than per-account, kept in
 // localStorage so a reload (or the auto-logout) doesn't reset them. Currently
@@ -41,6 +41,26 @@ export const SettingsProvider = ({ children }) => {
     return () => window.removeEventListener("focus", refreshInvoiceAccounts);
   }, [refreshInvoiceAccounts]);
 
+  // The authorised signature uploaded in Options (Cloudinary URL), printed on
+  // estimates, inspection reports and quotations. null = none uploaded, so
+  // documents print a blank line to sign by hand. `enabled` is the Options
+  // switch: off keeps the image but leaves it off every document.
+  const [signature, setSignature] = useState({ url: null, enabled: true });
+  const refreshSignature = useCallback(async () => {
+    if (!localStorage.getItem("access_token")) return;
+    try {
+      const data = await fetchSignature();
+      setSignature({ url: data.url || null, enabled: data.enabled !== false });
+    } catch {
+      // Keep whatever was showing.
+    }
+  }, []);
+  useEffect(() => {
+    refreshSignature();
+    window.addEventListener("focus", refreshSignature);
+    return () => window.removeEventListener("focus", refreshSignature);
+  }, [refreshSignature]);
+
   // Keep other open tabs in sync — the POS is often open alongside the
   // dashboard where the setting is changed.
   useEffect(() => {
@@ -58,6 +78,10 @@ export const SettingsProvider = ({ children }) => {
         setBillingMethod,
         invoiceAccounts,
         refreshInvoiceAccounts,
+        // What documents print: the image only while it's switched on.
+        signatureUrl: signature.enabled ? signature.url : null,
+        signature,
+        setSignature,
         isInvoice: billingMethod === BILLING_METHODS.INVOICE,
         // "Invoice" / "Receipt" — for buttons, filenames and messages that
         // should name whatever document the sale actually produces.

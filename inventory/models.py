@@ -383,11 +383,23 @@ class Estimate(models.Model):
     show_bank_details = models.BooleanField(default=False)
     sections = models.JSONField(default=dict, blank=True)
     total_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    # A supplementary estimate: extra work found after `parent` was sent, on
+    # its own sheet (none of the parent's lines) and numbered after it,
+    # e.g. EST-0002-S1. Only one level deep — a supplementary has no
+    # supplementaries of its own. PROTECT: a main estimate can't be deleted
+    # while its supplementaries still exist.
+    parent = models.ForeignKey(
+        'self', on_delete=models.PROTECT, null=True, blank=True, related_name='supplementaries'
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         ordering = ['-date', '-created_at']
+
+    @property
+    def is_supplementary(self):
+        return self.parent_id is not None
 
     def save(self, *args, **kwargs):
         # Always derived from the lines, never accepted from the client.
@@ -1136,3 +1148,27 @@ class QuotationItem(models.Model):
 
     def __str__(self):
         return f"{self.description} x{self.quantity}"
+
+
+class ShopSettings(models.Model):
+    """
+    Shop-wide settings shared by everyone (a single row, pk=1 — use load()).
+    Per-device preferences such as the billing method stay in the browser.
+
+    authorised_signature is the proprietor's signature printed on documents
+    (estimates, inspection reports, quotations). Stored like every other
+    upload: the default storage, i.e. Cloudinary in production.
+    """
+    authorised_signature = models.ImageField(upload_to='signatures/', blank=True, null=True)
+    # Switched off, documents print a blank line instead — the image stays
+    # uploaded so it can be switched back on without uploading it again.
+    signature_enabled = models.BooleanField(default=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    @classmethod
+    def load(cls):
+        obj, _ = cls.objects.get_or_create(pk=1)
+        return obj
+
+    def __str__(self):
+        return "Shop settings"

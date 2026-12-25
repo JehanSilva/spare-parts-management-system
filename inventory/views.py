@@ -12,7 +12,7 @@ from datetime import date, datetime, timedelta
 from django.db.models.functions import TruncDate, Coalesce, Replace, Upper
 from rest_framework import status
 from django.db.models import Sum, F, Value, DecimalField, Count, Min, Max
-from .models import InterchangeGroup, Part, Supplier, Sale, SaleItem, ActiveCart, Employee, Attendance, Payroll, Holiday, RestockRecord, Customer, CustomerVehicle, Estimate, RepairService, VehicleInspection, INSPECTION_NUMBER_START, Quotation, QuotationItem, PurchaseOrder, PurchaseOrderItem, SupplierInvoice, SupplierCheque, ChequeAllocation, ChequeBank, ChequeBook
+from .models import InterchangeGroup, Part, Supplier, Sale, SaleItem, ActiveCart, Employee, Attendance, Payroll, Holiday, RestockRecord, Customer, CustomerVehicle, Estimate, RepairService, VehicleInspection, INSPECTION_NUMBER_START, Quotation, QuotationItem, PurchaseOrder, PurchaseOrderItem, SupplierInvoice, SupplierCheque, ChequeAllocation, ChequeBank, ChequeBook, ShopSettings
 from .serializers import PartSerializer, SupplierSerializer, SaleSerializer, PartMinimalSerializer, ActiveCartSerializer, EmployeeSerializer, AttendanceSerializer, PayrollSerializer, HolidaySerializer, RestockEntrySerializer, RestockRecordSerializer, CustomerSerializer, CustomerVehicleSerializer, EstimateSerializer, RepairServiceSerializer, VehicleInspectionSerializer, QuotationSerializer, build_vehicle_registry_context, PurchaseOrderSerializer, SupplierInvoiceSerializer, SupplierChequeSerializer, ChequeBankSerializer, ChequeBookSerializer, invoice_payment_info
 from decimal import Decimal, InvalidOperation
 from .models import Vehicle, normalize_repair_description
@@ -2101,14 +2101,29 @@ def _next_estimate_number():
     return f"EST-{highest + 1:04d}"
 
 
+def _next_supplementary_number(parent):
+    """EST-0002-S1, EST-0002-S2, ... — one past the parent's highest S-number."""
+    highest = 0
+    prefix = f"{parent.estimate_number}-S"
+    for number in parent.supplementaries.values_list('estimate_number', flat=True):
+        digits = number[len(prefix):] if number.startswith(prefix) else ''
+        if digits.isdigit():
+            highest = max(highest, int(digits))
+    return f"{prefix}{highest + 1}"
+
+
+ESTIMATE_RELATED = ('vehicle__customer', 'parent')
+
+
 @api_view(['GET'])
 def get_estimates(request):
     """List saved estimates, optionally searching by reference, plate or insurer."""
     search = request.query_params.get('search', '').strip()
-    qs = Estimate.objects.select_related('vehicle__customer')
+    qs = Estimate.objects.select_related(*ESTIMATE_RELATED).prefetch_related('supplementaries')
     if search:
         qs = qs.filter(
             Q(estimate_number__icontains=search) |
+            Q(parent__estimate_number__icontains=search) |
             Q(vehicle_number__icontains=search) |
             Q(insurance_company__icontains=search) |
             Q(client_name__icontains=search) |
@@ -2120,7 +2135,9 @@ def get_estimates(request):
 @api_view(['GET'])
 def get_estimate(request, pk):
     """A single estimate, for loading it back into the builder."""
-    estimate = get_object_or_404(Estimate.objects.select_related('vehicle__customer'), pk=pk)
+    estimate = get_object_or_404(
+        Estimate.objects.select_related(*ESTIMATE_RELATED).prefetch_related('supplementaries'), pk=pk
+    )
     return Response(EstimateSerializer(estimate).data)
 
 
@@ -2135,14 +2152,30 @@ def create_estimate(request):
     if not serializer.is_valid():
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
+    # A supplementary estimate hangs off a main estimate and is numbered after it.
+    parent = serializer.validated_data.get('parent')
+    if parent is not None:
+        parent = Estimate.objects.select_for_update().get(pk=parent.pk)
+        if parent.parent_id is not None:
+            return Response(
+                {"error": "A supplementary estimate can only be created under a main estimate."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        number = _next_supplementary_number(parent)
+    else:
+        number = _next_estimate_number()
+
     vehicle, plate = _resolve_estimate_vehicle(
         serializer.validated_data.get('vehicle_number'),
         serializer.validated_data.get('make_model'),
     )
+    if parent is not None and not plate:
+        vehicle, plate = parent.vehicle, parent.vehicle_number
     estimate = serializer.save(
         vehicle=vehicle,
         vehicle_number=plate,
-        estimate_number=_next_estimate_number(),
+        estimate_number=number,
+        parent=parent,
     )
     return Response(EstimateSerializer(estimate).data, status=status.HTTP_201_CREATED)
 
@@ -2155,6 +2188,8 @@ def update_estimate(request, pk):
     serializer = EstimateSerializer(estimate, data=request.data, partial=True)
     if not serializer.is_valid():
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+    # The supplementary link (and the number that came with it) is fixed at creation.
+    serializer.validated_data.pop('parent', None)
 
     extra = {}
     if 'vehicle_number' in serializer.validated_data:
@@ -2171,6 +2206,12 @@ def update_estimate(request, pk):
 @api_view(['DELETE'])
 def delete_estimate(request, pk):
     estimate = get_object_or_404(Estimate, pk=pk)
+    children = list(estimate.supplementaries.values_list('estimate_number', flat=True))
+    if children:
+        return Response(
+            {"error": f"Delete its supplementary estimates ({', '.join(children)}) first."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
     estimate.delete()
     return Response(status=status.HTTP_204_NO_CONTENT)
 
@@ -2184,7 +2225,8 @@ def get_vehicle_estimates(request, pk):
     carry a real FK, so this traverses the relation.
     """
     vehicle = get_object_or_404(CustomerVehicle, pk=pk)
-    return Response(EstimateSerializer(vehicle.estimates.all(), many=True).data)
+    estimates = vehicle.estimates.select_related(*ESTIMATE_RELATED).prefetch_related('supplementaries')
+    return Response(EstimateSerializer(estimates, many=True).data)
 
 
 # --- REPORTING VIEW ---
@@ -4997,3 +5039,58 @@ def quotation_to_pos(request, pk):
     quotation.converted_at = timezone.now()
     quotation.save(update_fields=['status', 'converted_at', 'updated_at'])
     return Response({"cart": ActiveCartSerializer(cart).data, "warnings": warnings})
+
+
+# --- SHOP SETTINGS: AUTHORISED SIGNATURE ---
+SIGNATURE_MAX_BYTES = 5 * 1024 * 1024
+SIGNATURE_TYPES = ('image/png', 'image/jpeg', 'image/webp')
+
+
+def _signature_payload(request, shop):
+    field = shop.authorised_signature
+    if not field:
+        return {"url": None, "enabled": shop.signature_enabled, "updated_at": shop.updated_at}
+    url = field.url
+    # Cloudinary gives an absolute https URL; local file storage a /media/ path.
+    if url.startswith('/'):
+        url = request.build_absolute_uri(url)
+    return {"url": url, "enabled": shop.signature_enabled, "updated_at": shop.updated_at}
+
+
+@api_view(['GET', 'POST', 'PATCH', 'DELETE'])
+def authorised_signature(request):
+    """
+    GET    /settings/signature/  -> {"url": ..., "enabled": bool, "updated_at": ...} (url null if none)
+    POST   multipart "signature" file -> replace the signature (old file removed)
+    PATCH  {"enabled": bool} -> switch printing it on documents on or off
+    DELETE -> remove it; documents then print a blank line to sign
+    """
+    shop = ShopSettings.load()
+
+    if request.method == 'POST':
+        upload = request.FILES.get('signature')
+        if upload is None:
+            return Response({"error": "Choose an image file to upload."}, status=status.HTTP_400_BAD_REQUEST)
+        if upload.content_type not in SIGNATURE_TYPES:
+            return Response({"error": "The signature must be a PNG, JPG or WEBP image."}, status=status.HTTP_400_BAD_REQUEST)
+        if upload.size > SIGNATURE_MAX_BYTES:
+            return Response({"error": "The image is too large (5 MB max)."}, status=status.HTTP_400_BAD_REQUEST)
+        if shop.authorised_signature:
+            shop.authorised_signature.delete(save=False)
+        shop.authorised_signature = upload
+        shop.save()
+
+    elif request.method == 'PATCH':
+        enabled = request.data.get('enabled')
+        if not isinstance(enabled, bool):
+            return Response({"error": "'enabled' must be true or false."}, status=status.HTTP_400_BAD_REQUEST)
+        shop.signature_enabled = enabled
+        shop.save(update_fields=['signature_enabled', 'updated_at'])
+
+    elif request.method == 'DELETE':
+        if shop.authorised_signature:
+            shop.authorised_signature.delete(save=False)
+        shop.authorised_signature = None
+        shop.save()
+
+    return Response(_signature_payload(request, shop))

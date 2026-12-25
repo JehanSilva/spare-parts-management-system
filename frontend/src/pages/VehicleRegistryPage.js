@@ -427,6 +427,11 @@ const VehicleHistoryModal = ({ vehicle, onClose }) => {
                       <span className="text-[10px] font-bold bg-gray-100 text-gray-600 px-2 py-0.5 rounded-full">
                         {estimate.estimate_number}
                       </span>
+                      {estimate.is_supplementary && (
+                        <span className="text-[10px] font-bold bg-violet-100 text-violet-700 px-2 py-0.5 rounded-full">
+                          Supplementary
+                        </span>
+                      )}
                     </div>
                     <p className="text-sm text-gray-600 mt-1 flex items-center gap-1.5 min-w-0">
                       <Building2 size={11} className="text-gray-400 shrink-0" />

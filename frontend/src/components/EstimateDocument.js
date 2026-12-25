@@ -2,7 +2,6 @@ import React, { forwardRef } from "react";
 import { invoiceBankRows } from "./bankDetails";
 import { useSettings } from "../context/SettingsContext";
 import logo from "../assets/logo.png";
-import signature from "../assets/signature.png";
 
 // The four task groups an estimate is built from, in the order they print.
 // Labour is quoted in hours; replacing items are quoted per unit, so that
@@ -75,6 +74,8 @@ export const toEstimatePayload = (estimate) => ({
   notes: estimate.notes,
   show_bank_details: Boolean(estimate.showBankDetails),
   sections: estimate.sections,
+  // Only read on create — the server fixes the supplementary link then.
+  parent: estimate.parentId || null,
 });
 
 export const fromEstimateRecord = (record) => ({
@@ -95,6 +96,11 @@ export const fromEstimateRecord = (record) => ({
   ownerAddress: record.owner_address || "",
   notes: record.notes || "",
   showBankDetails: Boolean(record.show_bank_details),
+  // Supplementary estimate: the main estimate it adds to.
+  parentId: record.parent || null,
+  parentNumber: record.parent_number || "",
+  parentDate: record.parent_date || "",
+  isSupplementary: Boolean(record.parent),
   // A section the estimate never used comes back missing or empty; the editor
   // always needs at least one row to render, so backfill a blank one.
   sections: ESTIMATE_SECTIONS.reduce((acc, s) => {
@@ -202,7 +208,8 @@ const Fact = ({ label, value }) => (
  * applied automatically.
  */
 const EstimateDocument = forwardRef(({ estimate }, ref) => {
-  const { invoiceAccounts } = useSettings();
+  // The signature uploaded in Options; without one, a blank line to sign.
+  const { invoiceAccounts, signatureUrl } = useSettings();
   const bankAccounts = invoiceBankRows(invoiceAccounts);
   const {
     date,
@@ -222,6 +229,9 @@ const EstimateDocument = forwardRef(({ estimate }, ref) => {
     ownerAddress,
     notes,
     showBankDetails,
+    isSupplementary,
+    parentNumber,
+    parentDate,
     sections = {},
   } = estimate || {};
 
@@ -333,10 +343,16 @@ const EstimateDocument = forwardRef(({ estimate }, ref) => {
       <div className="flex items-baseline justify-between mt-4">
         <span className="text-[10.5px] text-gray-800 w-1/4">{dateLabel}</span>
         <h2 className="flex-1 text-center font-bold uppercase tracking-[0.2em] text-[12px] text-gray-700">
-          Estimate
+          {isSupplementary ? "Supplementary Estimate" : "Estimate"}
         </h2>
         <span className="w-1/4" />
       </div>
+      {isSupplementary && parentNumber && (
+        <p className="mt-1 text-center text-[10px] text-gray-700">
+          Supplementary to Estimate <span className="font-bold">{parentNumber}</span>
+          {parentDate && <> dated {formatDate(parentDate)}</>}
+        </p>
+      )}
 
       {/* Addressed to the insurer only when there is one — an estimate written
           for a walk-in must not be headed to a claims department. */}
@@ -464,7 +480,11 @@ const EstimateDocument = forwardRef(({ estimate }, ref) => {
 
       {/* ── SIGNATURE (applied automatically) ───────────────────────────── */}
       <div className="mt-4 break-inside-avoid">
-        <img src={signature} alt="" className="w-40 h-auto" />
+        {signatureUrl ? (
+          <img src={signatureUrl} alt="" crossOrigin="anonymous" className="w-40 h-auto" />
+        ) : (
+          <div className="w-40 h-12 border-b border-gray-500" />
+        )}
         <div className="text-[10.5px] text-gray-800 leading-snug mt-0.5">
           <div>Authorized Signature</div>
           <div>NSS Auto Engineers</div>

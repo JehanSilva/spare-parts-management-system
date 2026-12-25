@@ -1,6 +1,6 @@
 import React, { forwardRef } from "react";
 import logo from "../assets/logo.png";
-import signature from "../assets/signature.png";
+import { useSettings } from "../context/SettingsContext";
 import {
   INSPECTION_CATEGORIES,
   SYSTEM_SCAN_MODULES,
@@ -218,6 +218,8 @@ const SectionHeading = ({ children, action }) => (
 // --- The report --------------------------------------------------------------
 
 const InspectionDocument = forwardRef(({ inspection = {}, inspectionNumber = "" }, ref) => {
+  // The signature uploaded in Options; without one, a blank line to sign.
+  const { signatureUrl } = useSettings();
   const {
     checklist = {}, ratings = {}, systemScan = {}, recommendations = {}, dtcCodes = [],
     customFields = {}, excludedSections = [],
@@ -585,7 +587,11 @@ const InspectionDocument = forwardRef(({ inspection = {}, inspectionNumber = "" 
         {/* Width-only sizing, like the logo — the ~2.7:1 mark would be
             stretched by a fixed box. */}
         <div className="mt-6 break-inside-avoid">
-          <img src={signature} alt="" className="w-40 h-auto" />
+          {signatureUrl ? (
+            <img src={signatureUrl} alt="" crossOrigin="anonymous" className="w-40 h-auto" />
+          ) : (
+            <div className="w-40 h-12 border-b border-gray-500" />
+          )}
           <div className="text-[10px] text-gray-800 leading-snug mt-0.5">
             <div>Authorized Signature</div>
             <div>NSS Auto Engineers</div>

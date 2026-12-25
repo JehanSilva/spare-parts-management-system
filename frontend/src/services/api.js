@@ -323,6 +323,17 @@ export const updateQuotation = async (id, data) => (await API.patch(`/quotations
 export const deleteQuotation = async (id) => await API.delete(`/quotations/${id}/delete/`);
 export const quotationToPos = async (id) => (await API.post(`/quotations/${id}/to-pos/`)).data;
 
+// --- SHOP SETTINGS: authorised signature (stored on Cloudinary) ---
+export const fetchSignature = async () => (await API.get("/settings/signature/")).data;
+export const uploadSignature = async (file) => {
+  const form = new FormData();
+  form.append("signature", file);
+  return (await API.post("/settings/signature/", form)).data;
+};
+export const deleteSignature = async () => (await API.delete("/settings/signature/")).data;
+export const setSignatureEnabled = async (enabled) =>
+  (await API.patch("/settings/signature/", { enabled })).data;
+
 // --- VEHICLE INSPECTION SERVICES (inspection sheet and its printed report) ---
 // The create/update calls take a FormData built by the caller and set no
 // Content-Type, so axios supplies the multipart boundary itself — the same

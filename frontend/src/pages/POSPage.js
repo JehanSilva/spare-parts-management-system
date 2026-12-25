@@ -615,6 +615,16 @@ const VehicleCustomerModal = ({
     linkedVehicle?.current_mileage != null && { label: "Mileage", value: `${linkedVehicle.current_mileage.toLocaleString()} km` },
   ].filter(Boolean);
 
+  // Last reading on record for this plate, as the mileage box's hint — so the
+  // new figure can be typed against it ("Last: 1,750,000 km on 12 Dec 2026").
+  const lastMileagePlaceholder =
+    linkedVehicle?.current_mileage != null
+      ? `Last: ${linkedVehicle.current_mileage.toLocaleString()} km` +
+        (linkedVehicle.mileage_updated_at
+          ? ` on ${new Date(linkedVehicle.mileage_updated_at).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })}`
+          : "")
+      : "Current mileage (km), e.g. 45000";
+
   return (
     <>
     <div
@@ -926,7 +936,7 @@ const VehicleCustomerModal = ({
                 min="0"
                 value={mileage}
                 onChange={(e) => onMileageChange(e.target.value)}
-                placeholder="Current mileage (km), e.g. 45000"
+                placeholder={lastMileagePlaceholder}
                 className="w-full pl-7 pr-2.5 py-2 text-sm bg-white border border-gray-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-red-400"
               />
             </div>

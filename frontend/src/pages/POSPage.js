@@ -13,7 +13,7 @@ import CopyButton from "../components/CopyButton";
 import CustomerLinkPicker from "../components/CustomerLinkPicker";
 import { customerDisplayName } from "../components/customerName";
 import { caseOnChange, sentenceCase, titleCaseName } from "../components/titleCase";
-import { percentOnly, pricesToPercents, profitSummary, sellFromMargin, sellFromMarkup } from "../components/forms/pricing";
+import { costFromMargin, costFromMarkup, percentOnly, pricesToPercents, profitSummary, sellFromMargin, sellFromMarkup } from "../components/forms/pricing";
 import {
   Search,
   ShoppingCart,
@@ -1102,11 +1102,16 @@ const PaymentModal = ({
   );
 };
 
-// --- OUTSIDE PART MODAL ---
+// --- UNREGISTERED (OUTSIDE) PART MODAL ---
 // A part bought in for this one job and sold straight on: it never goes into
 // stock, so it's typed here with what it cost and what it sells for. Counts
-// as parts revenue and profit in the reports, not labour. Markup and margin
-// work out the selling price from the buy price, like Create New Item.
+// as parts revenue and profit in the reports, not labour. Stored as
+// item_type "OUTSIDE"; shown to users as an "unregistered part".
+//
+// Typing either price never changes the other one — it only refreshes the
+// markup/margin readout. Only typing a markup or margin moves a price, and
+// the toggle decides which: the selling price (from the buy price) or the
+// buy price (from the selling price).
 const OutsidePartModal = ({ isOpen, onClose, onSave, editItem }) => {
   const [name, setName] = useState("");
   const [quantity, setQuantity] = useState("1");
@@ -1116,6 +1121,8 @@ const OutsidePartModal = ({ isOpen, onClose, onSave, editItem }) => {
   const [margin, setMargin] = useState("");
   const [warranty, setWarranty] = useState("");
   const [error, setError] = useState("");
+  // Which price a typed markup/margin sets: "SELL" or "COST".
+  const [pctTarget, setPctTarget] = useState("SELL");
 
   useEffect(() => {
     if (!isOpen) return;
@@ -1138,48 +1145,48 @@ const OutsidePartModal = ({ isOpen, onClose, onSave, editItem }) => {
   const sellNum = parseFloat(sell) || 0;
   const qtyNum = parseInt(quantity, 10) || 0;
 
-  // Whichever box was typed in drives the others; a typed price refills both %.
+  // A typed price only refreshes the % readout; it never touches the other price.
+  const refreshPercents = (costValue, sellValue) => {
+    const pct = pricesToPercents(costValue, sellValue);
+    setMarkup(pct.markup);
+    setMargin(pct.discount);
+  };
   const onCost = (value) => {
     setCost(value);
-    const c = parseFloat(value);
-    const m = parseFloat(markup);
-    if (c > 0 && !isNaN(m)) {
-      const next = sellFromMarkup(c, m);
-      setSell(next);
-      setMargin(pricesToPercents(value, next).discount);
-    } else {
-      const pct = pricesToPercents(value, sell);
-      setMarkup(pct.markup);
-      setMargin(pct.discount);
-    }
+    refreshPercents(value, sell);
   };
   const onSell = (value) => {
     setSell(value);
-    const pct = pricesToPercents(cost, value);
-    setMarkup(pct.markup);
-    setMargin(pct.discount);
+    refreshPercents(cost, value);
+  };
+
+  // A typed % sets whichever price the toggle points at, from the other one.
+  const setsSell = pctTarget === "SELL";
+  const basePrice = setsSell ? costNum : sellNum;
+  const applyPercent = (m, kind) => {
+    if (!(basePrice > 0) || isNaN(m)) return null;
+    if (setsSell) {
+      const next = kind === "markup" ? sellFromMarkup(costNum, m) : sellFromMargin(costNum, m);
+      if (!next) return null;
+      setSell(next);
+      return pricesToPercents(cost, next);
+    }
+    const next = kind === "markup" ? costFromMarkup(sellNum, m) : costFromMargin(sellNum, m);
+    if (!next) return null;
+    setCost(next);
+    return pricesToPercents(next, sell);
   };
   const onMarkup = (raw) => {
     const value = percentOnly(raw);
     setMarkup(value);
-    const m = parseFloat(value);
-    if (costNum > 0 && !isNaN(m)) {
-      const next = sellFromMarkup(costNum, m);
-      setSell(next);
-      setMargin(pricesToPercents(cost, next).discount);
-    }
+    const pct = applyPercent(parseFloat(value), "markup");
+    if (pct) setMargin(pct.discount);
   };
   const onMargin = (raw) => {
     const value = percentOnly(raw);
     setMargin(value);
-    const m = parseFloat(value);
-    if (costNum > 0 && !isNaN(m)) {
-      const next = sellFromMargin(costNum, m);
-      if (next) {
-        setSell(next);
-        setMarkup(pricesToPercents(cost, next).markup);
-      }
-    }
+    const pct = applyPercent(parseFloat(value), "margin");
+    if (pct) setMarkup(pct.markup);
   };
 
   const save = () => {
@@ -1214,7 +1221,7 @@ const OutsidePartModal = ({ isOpen, onClose, onSave, editItem }) => {
       >
         <div className="bg-gray-900 p-4 text-white flex justify-between items-center shrink-0">
           <h3 className="font-bold text-lg flex items-center gap-2">
-            <ShoppingBag size={20} /> {editItem ? "Edit Outside Part" : "Add Outside Part"}
+            <ShoppingBag size={20} /> {editItem ? "Edit Unregistered Part" : "Add Unregistered Part"}
           </h3>
           <button onClick={onClose} className="hover:bg-white/10 p-1 rounded-full">
             <XCircle size={20} />
@@ -1262,11 +1269,30 @@ const OutsidePartModal = ({ isOpen, onClose, onSave, editItem }) => {
           </div>
 
           <div className="rounded-xl border border-gray-200 bg-gray-50 p-3 space-y-2">
-            <p className="text-[10px] font-bold text-gray-500 uppercase tracking-wider">Work out the selling price</p>
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[10px] font-bold text-gray-500 uppercase tracking-wider">
+                Work out the {setsSell ? "selling" : "buy"} price
+              </p>
+              <div className="flex bg-white border border-gray-200 rounded-lg p-0.5" title="Which price a markup or margin changes">
+                {[
+                  { key: "SELL", label: "Selling price" },
+                  { key: "COST", label: "Buy price" },
+                ].map((opt) => (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => setPctTarget(opt.key)}
+                    className={`px-2 py-1 rounded-md text-[10px] font-bold transition-colors ${pctTarget === opt.key ? "bg-amber-600 text-white" : "text-gray-500 hover:text-gray-800"}`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
             <div className="grid grid-cols-2 gap-2">
               {[
-                { label: "Markup", value: markup, onChange: onMarkup, title: "Profit as a % of the buy price" },
-                { label: "Margin", value: margin, onChange: onMargin, title: "Profit as a % of the selling price" },
+                { label: "Markup", value: markup, onChange: onMarkup, title: "Profit as a % of the buy price (↑/↓ to adjust, Shift for 10)" },
+                { label: "Margin", value: margin, onChange: onMargin, title: "Profit as a % of the selling price (↑/↓ to adjust, Shift for 10)" },
               ].map((box) => (
                 <label key={box.label} className="flex items-center gap-2" title={box.title}>
                   <span className="text-[11px] font-semibold text-gray-500 w-12 shrink-0">{box.label}</span>
@@ -1275,6 +1301,14 @@ const OutsidePartModal = ({ isOpen, onClose, onSave, editItem }) => {
                       inputMode="decimal"
                       value={box.value}
                       onChange={(e) => box.onChange(e.target.value)}
+                      // ↑ / ↓ nudge the % by 1 (Shift: by 10), never below 0.
+                      onKeyDown={(e) => {
+                        if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+                        e.preventDefault();
+                        const step = (e.shiftKey ? 10 : 1) * (e.key === "ArrowUp" ? 1 : -1);
+                        const next = Math.max(0, Number(((parseFloat(box.value) || 0) + step).toFixed(1)));
+                        box.onChange(String(next));
+                      }}
                       placeholder="0"
                       className="w-full py-1.5 text-sm outline-none bg-transparent"
                     />
@@ -1283,12 +1317,14 @@ const OutsidePartModal = ({ isOpen, onClose, onSave, editItem }) => {
                 </label>
               ))}
             </div>
-            <p className={`text-[11px] ${!(costNum > 0) && (markup || margin) ? "text-amber-700" : "text-gray-500"}`}>
-              {!(costNum > 0) && (markup || margin)
-                ? "Enter the buy price first"
+            <p className={`text-[11px] ${!(basePrice > 0) && (markup || margin) ? "text-amber-700" : "text-gray-500"}`}>
+              {!(basePrice > 0) && (markup || margin)
+                ? `Enter the ${setsSell ? "buy" : "selling"} price first`
                 : costNum > 0 && sellNum > 0
                   ? profitSummary(costNum, sellNum, lkrText) + (qtyNum > 1 ? ` each · ${lkrText((sellNum - costNum) * qtyNum)} on ${qtyNum}` : "")
-                  : "Type a markup or margin to set the selling price from the buy price."}
+                  : setsSell
+                    ? "Type a markup or margin to set the selling price from the buy price."
+                    : "Type a markup or margin to set the buy price from the selling price."}
             </p>
           </div>
 
@@ -3166,6 +3202,253 @@ const POSPage = () => {
         </div>
   );
 
+  // The sale's controls (vehicle/customer, payment, total and
+  // Complete Sale). On desktop (`wide`) they sit in a bar under the product
+  // grid so the cart panel is left entirely to the item list; on mobile they
+  // stay at the bottom of the cart view, where the products aren't visible.
+  const renderCartActions = (wide) => {
+    const vehicleButton = (
+              <button
+                type="button"
+                onClick={() => setVehicleModalOpen(true)}
+                className={`w-full h-full flex items-center gap-2 rounded-lg px-2.5 py-2 border text-left transition-colors ${vehicleLookupStatus === "found"
+                    ? linkedCustomer ? "bg-green-50 border-green-200 hover:bg-green-100" : "bg-gray-50 border-gray-200 hover:bg-gray-100"
+                    : vehicleLookupStatus === "not_found"
+                      ? "bg-red-50 border-red-200 hover:bg-red-100"
+                      : vehicleNumber.trim()
+                        ? "bg-gray-50 border-gray-200 hover:bg-gray-100"
+                        : customerOnlyLink
+                          ? "bg-green-50 border-green-200 hover:bg-green-100"
+                          : "bg-red-50 border-red-200 hover:bg-red-100"
+                  }`}
+              >
+                <Car
+                  size={14}
+                  className={
+                    vehicleLookupStatus === "found"
+                      ? linkedCustomer ? "text-green-600 shrink-0" : "text-gray-400 shrink-0"
+                      : vehicleLookupStatus === "not_found"
+                        ? "text-red-500 shrink-0"
+                        : vehicleNumber.trim()
+                          ? "text-gray-400 shrink-0"
+                          : customerOnlyLink
+                            ? "text-green-600 shrink-0"
+                            : "text-red-500 shrink-0"
+                  }
+                />
+                <div className="flex-1 min-w-0">
+                  {vehicleLookupStatus === "found" ? (
+                    <>
+                      <p className={`text-xs font-bold truncate ${linkedCustomer ? "text-green-800" : "text-gray-700"}`}>
+                        {[vehicleNumber, vehicleLabel].filter(Boolean).join(" · ")}
+                      </p>
+                      <p className={`text-[10px] truncate ${linkedCustomer ? "text-green-600" : "text-gray-400"}`}>
+                        {linkedCustomer
+                          ? [customerDisplayName(linkedCustomer), linkedCustomer.phone].filter(Boolean).join(" · ")
+                          : "No customer linked"}
+                      </p>
+                    </>
+                  ) : vehicleLookupStatus === "not_found" ? (
+                    <>
+                      <p className="text-xs font-bold text-red-700 truncate">{vehicleNumber}</p>
+                      <p className="text-[10px] text-red-500 truncate">Not registered — tap to add</p>
+                    </>
+                  ) : vehicleNumber.trim() ? (
+                    <>
+                      <p className="text-xs font-bold text-gray-700 truncate">{vehicleNumber}</p>
+                      <p className="text-[10px] text-gray-400 truncate">
+                        {vehicleLookupStatus === "searching" ? "Searching..." : "No customer linked"}
+                      </p>
+                    </>
+                  ) : customerOnlyLink ? (
+                    <>
+                      <p className="text-xs font-bold text-green-800 truncate">
+                        {customerDisplayName(linkedCustomer)}
+                      </p>
+                      <p className="text-[10px] text-green-600 truncate">
+                        {[linkedCustomer.phone, "No vehicle — tap to add"].filter(Boolean).join(" · ")}
+                      </p>
+                    </>
+                  ) : (
+                    <p className="text-xs font-bold text-red-600">
+                      + Add Vehicle / Customer <span className="font-normal text-red-400">(Required)</span>
+                    </p>
+                  )}
+                </div>
+                {linkedCustomer && (vehicleLookupStatus === "found" || customerOnlyLink) && (
+                  <span className="text-[9px] font-bold text-green-600 bg-green-100 px-1.5 py-0.5 rounded-full shrink-0">Linked</span>
+                )}
+                <ChevronUp size={13} className="text-gray-400 -rotate-90 shrink-0" />
+              </button>
+    );
+    const paymentButton = (
+              <button
+                type="button"
+                onClick={() => setPaymentModalOpen(true)}
+                className={`w-full h-full flex items-center gap-2 rounded-lg px-2.5 py-2 border text-left transition-colors ${paymentMode === "PAID"
+                    ? "bg-gray-50 border-gray-200 hover:bg-gray-100"
+                    : paymentMode === "PARTIAL"
+                      ? "bg-blue-50 border-blue-200 hover:bg-blue-100"
+                      : "bg-amber-50 border-amber-200 hover:bg-amber-100"
+                  }`}
+              >
+                <Wallet size={14} className={isCredit ? "text-amber-600 shrink-0" : "text-gray-400 shrink-0"} />
+                <div className="flex-1 min-w-0">
+                  <p className={`text-xs font-bold truncate ${paymentMode === "PAID" ? "text-gray-700" : paymentMode === "PARTIAL" ? "text-blue-800" : "text-amber-800"}`}>
+                    {paymentMode === "PAID" ? "Full Payment" : paymentMode === "PARTIAL" ? "Partial Payment" : "Full Credit"}
+                  </p>
+                  <p className={`text-[10px] truncate ${paymentMode === "PAID" ? "text-gray-400" : paymentMode === "PARTIAL" ? "text-blue-600" : "text-amber-600"}`}>
+                    {paymentMode === "PARTIAL"
+                      ? `LKR ${partialBalanceDue.toLocaleString()} due`
+                      : paymentMode === "CREDIT"
+                        ? (creditNote.trim() || "No note added")
+                        : "Pay in full at checkout"}
+                  </p>
+                </div>
+                {/* A backdate is easy to set and then forget, and it decides
+                    which day's report this bill lands in — so it stays visible
+                    on the summary, not just inside the modal. */}
+                {/* Today's date is the default, not a backdate — only flag
+                    a different day. */}
+                {saleDate && saleDate !== localToday() && (
+                  <span className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-gray-900 text-white text-[10px] font-bold">
+                    <CalendarDays size={10} />
+                    {new Date(`${saleDate}T00:00:00`).toLocaleDateString("en-GB", {
+                      day: "2-digit",
+                      month: "short",
+                    })}
+                  </span>
+                )}
+                <ChevronUp size={13} className="text-gray-400 -rotate-90 shrink-0" />
+              </button>
+    );
+    const warnings = (
+      <>
+              {overLimitLines.length > 0 && (
+                <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2">
+                  <AlertTriangle size={14} className="text-red-500 shrink-0 mt-0.5" />
+                  <p className="text-[11px] leading-snug text-red-700">
+                    <span className="font-bold">
+                      {overLimitLines.length} {overLimitLines.length === 1 ? "item is" : "items are"} discounted below the minimum price
+                    </span>
+                    {" — "}
+                    {overLimitLines.map((i) => i.name).join(", ")}. You can still complete the sale.
+                  </p>
+                </div>
+              )}
+              {pendingPriceLines.length > 0 && (
+                <div className="flex items-start gap-2 text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                  <AlertTriangle size={13} className="shrink-0 mt-0.5" />
+                  <p>
+                    <span className="font-bold">
+                      {pendingPriceLines.length} {pendingPriceLines.length === 1 ? "repair needs" : "repairs need"} a price
+                    </span>
+                    {" — "}
+                    {pendingPriceLines.map((i) => i.name).join(", ")}
+                  </p>
+                </div>
+              )}
+      </>
+    );
+    const checkoutButton = (
+              <button
+                onClick={handleCheckout}
+                disabled={loading || cart.length === 0}
+                className={`${wide ? "shrink-0 min-w-[16rem] px-8" : "w-full"} py-3.5 rounded-xl text-white font-bold text-lg shadow-lg transition-all flex justify-center items-center gap-2
+                  ${loading
+                    ? "bg-gray-300 cursor-not-allowed shadow-none"
+                    : paymentMode === "CREDIT"
+                      ? "bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 active:scale-[0.98] shadow-amber-200"
+                      : paymentMode === "PARTIAL"
+                        ? "bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-500 hover:to-blue-600 active:scale-[0.98] shadow-blue-200"
+                        : "bg-gradient-to-r from-red-600 to-red-700 hover:from-red-500 hover:to-red-600 active:scale-[0.98] shadow-red-200"
+                  }`}
+              >
+                {loading ? (
+                  <span className="flex items-center gap-2"><div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" /> Processing...</span>
+                ) : paymentMode === "CREDIT" ? (
+                  <>Complete Sale (Credit) <UserCheck size={20} /></>
+                ) : paymentMode === "PARTIAL" ? (
+                  <>Complete Sale (Partial) <Wallet size={20} /></>
+                ) : (
+                  <>Complete Sale <CheckCircle size={20} /></>
+                )}
+              </button>
+    );
+
+    if (wide) {
+      return (
+        <div className="shrink-0 bg-white border-t border-gray-200 shadow-[0_-4px_20px_rgba(0,0,0,0.05)] z-20 p-3 space-y-2">
+          <div className="flex flex-wrap items-stretch gap-2">
+            <div className="flex-1 min-w-[14rem]">{vehicleButton}</div>
+            <div className="flex-1 min-w-[14rem]">{paymentButton}</div>
+          </div>
+
+          {warnings}
+
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 pt-1">
+            <div className="min-w-0">
+              {/* A partial payment turns the headline figure into the
+                  balance, so the total and amount received lead into it. */}
+              {paymentMode === "PARTIAL" && (
+                <p className="text-[11px] font-medium text-gray-500 truncate">
+                  Total <span className="font-bold text-gray-700">LKR {totalAmount.toLocaleString()}</span>
+                  {" · "}Paid Now <span className="font-bold text-blue-700">− LKR {paidNowAmount.toLocaleString()}</span>
+                </p>
+              )}
+              <div className="flex items-baseline gap-3">
+                <span className="text-sm font-medium text-gray-500">
+                  {paymentMode === "PAID" ? "Total Amount" : paymentMode === "PARTIAL" ? "Balance Due" : "Amount Due"}
+                </span>
+                {(
+                <span className="text-2xl font-bold text-gray-900 tracking-tight">
+                  <span className="text-base text-gray-400 font-normal mr-1">LKR</span>
+                  {(paymentMode === "PARTIAL" ? partialBalanceDue : totalAmount).toLocaleString()}
+                </span>
+              )}
+              </div>
+            </div>
+            {checkoutButton}
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div className="shrink-0 bg-white border-t border-gray-200 shadow-[0_-4px_20px_rgba(0,0,0,0.05)] z-30 flex flex-col">
+        <div className="p-3 pb-2">{vehicleButton}</div>
+        <div className="px-3 pt-2 pb-3 border-t border-gray-100">
+          <div className="mb-2">{paymentButton}</div>
+              {paymentMode === "PARTIAL" && (
+                <div className="mb-2 pb-2 flex justify-between items-center gap-2 text-xs border-b border-dashed border-gray-200">
+                  <span className="font-medium text-gray-500 truncate">
+                    Total <span className="font-bold text-gray-700">LKR {totalAmount.toLocaleString()}</span>
+                  </span>
+                  <span className="font-medium text-gray-500 truncate">
+                    Paid Now <span className="font-bold text-blue-700">− LKR {paidNowAmount.toLocaleString()}</span>
+                  </span>
+                </div>
+              )}
+              <div className="flex justify-between items-end mb-2.5">
+                <span className="text-sm font-medium text-gray-500">
+                  {paymentMode === "PAID" ? "Total Amount" : paymentMode === "PARTIAL" ? "Balance Due" : "Amount Due"}
+                </span>
+                <div className="text-right">
+                  <span className="text-2xl font-bold text-gray-900 tracking-tight">
+                    <span className="text-base text-gray-400 font-normal mr-1">LKR</span>
+                    {(paymentMode === "PARTIAL" ? partialBalanceDue : totalAmount).toLocaleString()}
+                  </span>
+                </div>
+              </div>
+          {(overLimitLines.length > 0 || pendingPriceLines.length > 0) && (
+            <div className="mb-2.5 space-y-2">{warnings}</div>
+          )}
+          {checkoutButton}
+        </div>
+      </div>
+    );
+  };
+
   return saleSuccess ? (
     <>
     <div className="flex flex-col items-center justify-center min-h-screen bg-gray-50/50 p-4 animate-fade-in backdrop-blur-sm print:hidden">
@@ -3600,6 +3883,9 @@ const POSPage = () => {
               </div>
             )}
           </div>
+
+          {/* Desktop: the sale's controls live under the product grid. */}
+          <div className="hidden md:block">{renderCartActions(true)}</div>
         </div>
 
         {/* RIGHT SIDE: CART */}
@@ -3706,7 +3992,7 @@ const POSPage = () => {
                 className="w-full flex items-center justify-center gap-1.5 text-xs font-bold text-amber-700 hover:text-amber-900 bg-amber-50 hover:bg-amber-100 border border-dashed border-amber-200 hover:border-amber-300 rounded-xl py-2 transition-colors"
                 title="A part bought in for this job that isn't kept in stock"
               >
-                <ShoppingBag size={13} /> Add outside part
+                <ShoppingBag size={13} /> Add unregistered part
               </button>
             </div>
           )}
@@ -3916,7 +4202,7 @@ const POSPage = () => {
                           </>
                         ) : item.item_type === "OUTSIDE" ? (
                           <p className="text-[10px] text-amber-700 font-bold uppercase tracking-wide flex items-center gap-1">
-                            <ShoppingBag size={10} /> Outside part · cost {formatMoney(item.buy_price)}
+                            <ShoppingBag size={10} /> Unregistered part · cost {formatMoney(item.buy_price)}
                             {item.warranty > 0 && <span className="normal-case font-semibold text-gray-500">· {item.warranty} mo warranty</span>}
                           </p>
                         ) : (
@@ -4075,206 +4361,7 @@ const POSPage = () => {
             )}
           </div>
 
-          {/* BOTTOM ACTION AREA */}
-          <div className="shrink-0 bg-white border-t border-gray-200 shadow-[0_-4px_20px_rgba(0,0,0,0.05)] z-30 flex flex-col">
-
-            {/* Compact Vehicle/Customer summary — opens VehicleCustomerModal for lookup/registration */}
-            <div className="p-3 pb-2">
-              <button
-                type="button"
-                onClick={() => setVehicleModalOpen(true)}
-                className={`w-full flex items-center gap-2 rounded-lg px-2.5 py-2 border text-left transition-colors ${vehicleLookupStatus === "found"
-                    ? linkedCustomer ? "bg-green-50 border-green-200 hover:bg-green-100" : "bg-gray-50 border-gray-200 hover:bg-gray-100"
-                    : vehicleLookupStatus === "not_found"
-                      ? "bg-red-50 border-red-200 hover:bg-red-100"
-                      : vehicleNumber.trim()
-                        ? "bg-gray-50 border-gray-200 hover:bg-gray-100"
-                        : customerOnlyLink
-                          ? "bg-green-50 border-green-200 hover:bg-green-100"
-                          : "bg-red-50 border-red-200 hover:bg-red-100"
-                  }`}
-              >
-                <Car
-                  size={14}
-                  className={
-                    vehicleLookupStatus === "found"
-                      ? linkedCustomer ? "text-green-600 shrink-0" : "text-gray-400 shrink-0"
-                      : vehicleLookupStatus === "not_found"
-                        ? "text-red-500 shrink-0"
-                        : vehicleNumber.trim()
-                          ? "text-gray-400 shrink-0"
-                          : customerOnlyLink
-                            ? "text-green-600 shrink-0"
-                            : "text-red-500 shrink-0"
-                  }
-                />
-                <div className="flex-1 min-w-0">
-                  {vehicleLookupStatus === "found" ? (
-                    <>
-                      <p className={`text-xs font-bold truncate ${linkedCustomer ? "text-green-800" : "text-gray-700"}`}>
-                        {[vehicleNumber, vehicleLabel].filter(Boolean).join(" · ")}
-                      </p>
-                      <p className={`text-[10px] truncate ${linkedCustomer ? "text-green-600" : "text-gray-400"}`}>
-                        {linkedCustomer
-                          ? [customerDisplayName(linkedCustomer), linkedCustomer.phone].filter(Boolean).join(" · ")
-                          : "No customer linked"}
-                      </p>
-                    </>
-                  ) : vehicleLookupStatus === "not_found" ? (
-                    <>
-                      <p className="text-xs font-bold text-red-700 truncate">{vehicleNumber}</p>
-                      <p className="text-[10px] text-red-500 truncate">Not registered — tap to add</p>
-                    </>
-                  ) : vehicleNumber.trim() ? (
-                    <>
-                      <p className="text-xs font-bold text-gray-700 truncate">{vehicleNumber}</p>
-                      <p className="text-[10px] text-gray-400 truncate">
-                        {vehicleLookupStatus === "searching" ? "Searching..." : "No customer linked"}
-                      </p>
-                    </>
-                  ) : customerOnlyLink ? (
-                    <>
-                      <p className="text-xs font-bold text-green-800 truncate">
-                        {customerDisplayName(linkedCustomer)}
-                      </p>
-                      <p className="text-[10px] text-green-600 truncate">
-                        {[linkedCustomer.phone, "No vehicle — tap to add"].filter(Boolean).join(" · ")}
-                      </p>
-                    </>
-                  ) : (
-                    <p className="text-xs font-bold text-red-600">
-                      + Add Vehicle / Customer <span className="font-normal text-red-400">(Required)</span>
-                    </p>
-                  )}
-                </div>
-                {linkedCustomer && (vehicleLookupStatus === "found" || customerOnlyLink) && (
-                  <span className="text-[9px] font-bold text-green-600 bg-green-100 px-1.5 py-0.5 rounded-full shrink-0">Linked</span>
-                )}
-                <ChevronUp size={13} className="text-gray-400 -rotate-90 shrink-0" />
-              </button>
-            </div>
-
-            {/* Pinned: Total + Checkout (always visible regardless of lookup panel state) */}
-            <div className="px-3 pt-2 pb-3 border-t border-gray-100">
-
-              {/* Compact Payment summary — opens PaymentModal for mode/amount/note */}
-              <button
-                type="button"
-                onClick={() => setPaymentModalOpen(true)}
-                className={`w-full flex items-center gap-2 rounded-lg px-2.5 py-2 mb-2 border text-left transition-colors ${paymentMode === "PAID"
-                    ? "bg-gray-50 border-gray-200 hover:bg-gray-100"
-                    : paymentMode === "PARTIAL"
-                      ? "bg-blue-50 border-blue-200 hover:bg-blue-100"
-                      : "bg-amber-50 border-amber-200 hover:bg-amber-100"
-                  }`}
-              >
-                <Wallet size={14} className={isCredit ? "text-amber-600 shrink-0" : "text-gray-400 shrink-0"} />
-                <div className="flex-1 min-w-0">
-                  <p className={`text-xs font-bold truncate ${paymentMode === "PAID" ? "text-gray-700" : paymentMode === "PARTIAL" ? "text-blue-800" : "text-amber-800"}`}>
-                    {paymentMode === "PAID" ? "Full Payment" : paymentMode === "PARTIAL" ? "Partial Payment" : "Full Credit"}
-                  </p>
-                  <p className={`text-[10px] truncate ${paymentMode === "PAID" ? "text-gray-400" : paymentMode === "PARTIAL" ? "text-blue-600" : "text-amber-600"}`}>
-                    {paymentMode === "PARTIAL"
-                      ? `LKR ${partialBalanceDue.toLocaleString()} due`
-                      : paymentMode === "CREDIT"
-                        ? (creditNote.trim() || "No note added")
-                        : "Pay in full at checkout"}
-                  </p>
-                </div>
-                {/* A backdate is easy to set and then forget, and it decides
-                    which day's report this bill lands in — so it stays visible
-                    on the summary, not just inside the modal. */}
-                {/* Today's date is the default, not a backdate — only flag
-                    a different day. */}
-                {saleDate && saleDate !== localToday() && (
-                  <span className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-gray-900 text-white text-[10px] font-bold">
-                    <CalendarDays size={10} />
-                    {new Date(`${saleDate}T00:00:00`).toLocaleDateString("en-GB", {
-                      day: "2-digit",
-                      month: "short",
-                    })}
-                  </span>
-                )}
-                <ChevronUp size={13} className="text-gray-400 -rotate-90 shrink-0" />
-              </button>
-
-              {/* A partial payment turns the headline figure into the balance,
-                  which on its own hides what the job actually came to — so the
-                  total and the amount received lead into it. */}
-              {paymentMode === "PARTIAL" && (
-                <div className="mb-2 pb-2 flex justify-between items-center gap-2 text-xs border-b border-dashed border-gray-200">
-                  <span className="font-medium text-gray-500 truncate">
-                    Total <span className="font-bold text-gray-700">LKR {totalAmount.toLocaleString()}</span>
-                  </span>
-                  <span className="font-medium text-gray-500 truncate">
-                    Paid Now <span className="font-bold text-blue-700">− LKR {paidNowAmount.toLocaleString()}</span>
-                  </span>
-                </div>
-              )}
-
-              <div className="flex justify-between items-end mb-2.5">
-                <span className="text-sm font-medium text-gray-500">
-                  {paymentMode === "PAID" ? "Total Amount" : paymentMode === "PARTIAL" ? "Balance Due" : "Amount Due"}
-                </span>
-                <div className="text-right">
-                  <span className="text-2xl font-bold text-gray-900 tracking-tight">
-                    <span className="text-base text-gray-400 font-normal mr-1">LKR</span>
-                    {(paymentMode === "PARTIAL" ? partialBalanceDue : totalAmount).toLocaleString()}
-                  </span>
-                </div>
-              </div>
-
-              {overLimitLines.length > 0 && (
-                <div className="mb-2.5 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2">
-                  <AlertTriangle size={14} className="text-red-500 shrink-0 mt-0.5" />
-                  <p className="text-[11px] leading-snug text-red-700">
-                    <span className="font-bold">
-                      {overLimitLines.length} {overLimitLines.length === 1 ? "item is" : "items are"} discounted below the minimum price
-                    </span>
-                    {" — "}
-                    {overLimitLines.map((i) => i.name).join(", ")}. You can still complete the sale.
-                  </p>
-                </div>
-              )}
-
-              {pendingPriceLines.length > 0 && (
-                <div className="mb-2 flex items-start gap-2 text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
-                  <AlertTriangle size={13} className="shrink-0 mt-0.5" />
-                  <p>
-                    <span className="font-bold">
-                      {pendingPriceLines.length} {pendingPriceLines.length === 1 ? "repair needs" : "repairs need"} a price
-                    </span>
-                    {" — "}
-                    {pendingPriceLines.map((i) => i.name).join(", ")}
-                  </p>
-                </div>
-              )}
-
-              <button
-                onClick={handleCheckout}
-                disabled={loading || cart.length === 0}
-                className={`w-full py-3.5 rounded-xl text-white font-bold text-lg shadow-lg transition-all flex justify-center items-center gap-2
-                  ${loading
-                    ? "bg-gray-300 cursor-not-allowed shadow-none"
-                    : paymentMode === "CREDIT"
-                      ? "bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 active:scale-[0.98] shadow-amber-200"
-                      : paymentMode === "PARTIAL"
-                        ? "bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-500 hover:to-blue-600 active:scale-[0.98] shadow-blue-200"
-                        : "bg-gradient-to-r from-red-600 to-red-700 hover:from-red-500 hover:to-red-600 active:scale-[0.98] shadow-red-200"
-                  }`}
-              >
-                {loading ? (
-                  <span className="flex items-center gap-2"><div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" /> Processing...</span>
-                ) : paymentMode === "CREDIT" ? (
-                  <>Complete Sale (Credit) <UserCheck size={20} /></>
-                ) : paymentMode === "PARTIAL" ? (
-                  <>Complete Sale (Partial) <Wallet size={20} /></>
-                ) : (
-                  <>Complete Sale <CheckCircle size={20} /></>
-                )}
-              </button>
-            </div>
-          </div>
+          <div className="md:hidden">{renderCartActions(false)}</div>
         </div>
 
       </div>

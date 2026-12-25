@@ -363,7 +363,7 @@ const DailyContent = ({ r, displayDateStr, onRefresh }) => {
                               {item.part_name}
                             </span>
                             <span className="text-[10px] md:text-xs text-gray-500 font-mono">
-                              {item.item_type === "LABOR" ? "Repair / Labour" : item.item_type === "OUTSIDE" ? "Outside part" : item.part_number}
+                              {item.item_type === "LABOR" ? "Repair / Labour" : item.item_type === "OUTSIDE" ? "Unregistered part" : item.part_number}
                             </span>
                             {item.item_type !== "PART" && num(item.unit_cost) > 0 && (
                               <span className="text-[10px] md:text-xs text-gray-500">

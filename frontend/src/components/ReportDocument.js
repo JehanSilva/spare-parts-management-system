@@ -134,7 +134,7 @@ const topItems = (sales, limit = 8) => {
     s.items.forEach((it) => {
       const key =
         it.item_type === "LABOR" ? `L:${it.part_name}` : it.item_type === "OUTSIDE" ? `O:${it.part_name.toLowerCase()}` : `P:${it.part_number}`;
-      const number = it.item_type === "LABOR" ? "Repair / Labour" : it.item_type === "OUTSIDE" ? "Outside part" : it.part_number;
+      const number = it.item_type === "LABOR" ? "Repair / Labour" : it.item_type === "OUTSIDE" ? "Unregistered part" : it.part_number;
       const row = map.get(key) || { name: it.part_name, number, qty: 0, revenue: 0, profit: 0 };
       row.qty += it.quantity;
       row.revenue += num(it.total_price);
@@ -306,7 +306,7 @@ export const DailyReportDocument = ({ r }) => {
                   <tr key={i} className="border-b border-gray-100">
                     <td className="py-1 px-2 pl-4">
                       <span className="text-gray-900">{it.part_name}</span>
-                      <span className="ml-1.5 font-mono text-[9px] text-gray-500">{it.item_type === "LABOR" ? "Labour" : it.item_type === "OUTSIDE" ? "Outside part" : it.part_number}</span>
+                      <span className="ml-1.5 font-mono text-[9px] text-gray-500">{it.item_type === "LABOR" ? "Labour" : it.item_type === "OUTSIDE" ? "Unregistered part" : it.part_number}</span>
                       {it.price_raised && <span className="ml-1.5 text-[9px] font-bold text-amber-700">price raised from {num(it.list_price).toLocaleString()}</span>}
                     </td>
                     <td className="py-1 px-2 text-center">{it.quantity}</td>

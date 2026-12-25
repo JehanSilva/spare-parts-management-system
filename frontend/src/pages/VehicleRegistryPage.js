@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
+import { createPortal } from "react-dom";
 import { useNavigate, useLocation } from "react-router-dom";
 import {
   fetchCustomerVehicles,
@@ -7,7 +8,10 @@ import {
   deleteCustomerVehicle,
   fetchVehicleHistory,
   fetchVehicleEstimates,
+  fetchVehicleInspections,
 } from "../services/api";
+import VehicleServiceRecordDocument from "../components/VehicleServiceRecordDocument";
+import { printWithTitle } from "../components/billingVehicle";
 import {
   Car,
   Phone,
@@ -28,6 +32,7 @@ import {
   StickyNote,
   ClipboardList,
   Building2,
+  Printer,
   ChevronRight,
   Fuel,
   Hash,
@@ -281,7 +286,11 @@ const VehicleHistoryModal = ({ vehicle, onClose }) => {
   const [tab, setTab] = useState("jobs");
   const [jobs, setJobs] = useState([]);
   const [estimates, setEstimates] = useState([]);
+  const [inspections, setInspections] = useState([]);
   const [loading, setLoading] = useState(true);
+  // Service record printout: optional date range (YYYY-MM-DD, "" = open end).
+  const [recordFrom, setRecordFrom] = useState("");
+  const [recordTo, setRecordTo] = useState("");
 
   useEffect(() => {
     if (!vehicle) return;
@@ -289,15 +298,26 @@ const VehicleHistoryModal = ({ vehicle, onClose }) => {
     Promise.all([
       fetchVehicleHistory(vehicle.id).catch(() => []),
       fetchVehicleEstimates(vehicle.id).catch(() => []),
+      fetchVehicleInspections(vehicle.id).catch(() => []),
     ])
-      .then(([jobsData, estimatesData]) => {
+      .then(([jobsData, estimatesData, inspectionsData]) => {
         setJobs(jobsData);
         setEstimates(estimatesData);
+        setInspections(Array.isArray(inspectionsData) ? inspectionsData : inspectionsData?.results || []);
       })
       .finally(() => setLoading(false));
   }, [vehicle]);
 
   if (!vehicle) return null;
+
+  // What the service record prints: completed jobs and inspections whose
+  // local calendar day falls inside the chosen range.
+  const localDay = (d) => (d ? new Date(d).toLocaleDateString("en-CA") : "");
+  const inRange = (day) => !!day && (!recordFrom || day >= recordFrom) && (!recordTo || day <= recordTo);
+  const recordJobs = jobs.filter((j) => j.status !== "CANCELLED" && inRange(localDay(j.created_at)));
+  const recordInspections = inspections.filter((i) => inRange(i.date || localDay(i.created_at)));
+  const rangeInvalid = Boolean(recordFrom && recordTo && recordFrom > recordTo);
+  const printRecord = () => printWithTitle(`${vehicle.vehicle_number} - Service Record`);
 
   const formatDate = (d) =>
     new Date(d).toLocaleString("en-LK", { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
@@ -329,6 +349,54 @@ const VehicleHistoryModal = ({ vehicle, onClose }) => {
         <div className="flex gap-1 px-6 border-b border-gray-100 shrink-0">
           <TabButton id="jobs" label="Jobs" count={jobs.length} />
           <TabButton id="estimates" label="Estimates" count={estimates.length} />
+        </div>
+
+        {/* Service record for the customer: pick a range (or leave blank for
+            everything) and print / save as PDF. */}
+        <div className="px-6 py-3 border-b border-gray-100 bg-gray-50 flex flex-wrap items-end gap-2 shrink-0">
+          <label className="text-[10px] font-bold text-gray-500 uppercase tracking-wider">
+            From
+            <input
+              type="date"
+              value={recordFrom}
+              onChange={(e) => setRecordFrom(e.target.value)}
+              className="block mt-0.5 px-2 py-1.5 text-sm font-normal normal-case tracking-normal text-gray-800 bg-white border border-gray-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-gray-400"
+            />
+          </label>
+          <label className="text-[10px] font-bold text-gray-500 uppercase tracking-wider">
+            To
+            <input
+              type="date"
+              value={recordTo}
+              onChange={(e) => setRecordTo(e.target.value)}
+              className="block mt-0.5 px-2 py-1.5 text-sm font-normal normal-case tracking-normal text-gray-800 bg-white border border-gray-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-gray-400"
+            />
+          </label>
+          {(recordFrom || recordTo) && (
+            <button
+              onClick={() => {
+                setRecordFrom("");
+                setRecordTo("");
+              }}
+              className="text-xs font-semibold text-gray-500 hover:text-gray-800 px-1 py-2"
+            >
+              Clear
+            </button>
+          )}
+          <div className="ml-auto flex items-center gap-3">
+            <span className={`text-[11px] ${rangeInvalid ? "text-red-600 font-semibold" : "text-gray-500"}`}>
+              {rangeInvalid
+                ? "From is after To"
+                : `${recordJobs.length} job${recordJobs.length === 1 ? "" : "s"} · ${recordInspections.length} inspection${recordInspections.length === 1 ? "" : "s"}`}
+            </span>
+            <button
+              onClick={printRecord}
+              disabled={loading || rangeInvalid || recordJobs.length + recordInspections.length === 0}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-gray-900 hover:bg-gray-800 text-white text-xs font-bold disabled:bg-gray-300 disabled:cursor-not-allowed transition-colors"
+            >
+              <Printer size={14} /> Service Record
+            </button>
+          </div>
         </div>
 
         <div className="p-6 overflow-y-auto space-y-4">
@@ -419,6 +487,23 @@ const VehicleHistoryModal = ({ vehicle, onClose }) => {
           )}
         </div>
       </div>
+
+      {/* The printout lives outside #root (the page itself is print:hidden),
+          so only the record reaches the paper. */}
+      {!loading &&
+        !rangeInvalid &&
+        createPortal(
+          <div className="hidden print:block">
+            <VehicleServiceRecordDocument
+              vehicle={vehicle}
+              jobs={recordJobs}
+              inspections={recordInspections}
+              from={recordFrom}
+              to={recordTo}
+            />
+          </div>,
+          document.body
+        )}
     </div>
   );
 };
@@ -686,7 +771,7 @@ const VehicleRegistryPage = () => {
   const term = searchTerm.trim().toLowerCase();
 
   return (
-    <div className="min-h-screen bg-gray-50 p-4 md:p-6">
+    <div className="min-h-screen bg-gray-50 p-4 md:p-6 print:hidden">
       {alertInfo.message && <AlertComponent type={alertInfo.type} message={alertInfo.message} onClose={() => setAlertInfo({ type: "", message: "" })} />}
       {showAddModal && <VehicleModal onClose={() => setShowAddModal(false)} onSaved={load} />}
       {editVehicle && <VehicleModal vehicle={editVehicle} onClose={() => setEditVehicle(null)} onSaved={load} />}

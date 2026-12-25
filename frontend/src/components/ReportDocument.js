@@ -33,7 +33,7 @@ const PAYMENT_LABEL = { PAID: "Paid", PARTIAL: "Partial", CREDIT: "Credit" };
 const SALARY_LABEL = { PAID: "Paid", CALCULATED: "Calculated", ESTIMATED: "Estimated" };
 
 // ─── Building blocks ──────────────────────────────────────────────────────────
-const Sheet = ({ children }) => (
+export const Sheet = ({ children }) => (
   <div
     className="report-doc bg-white text-black mx-auto text-[10.5px] leading-snug"
     style={{ width: "210mm", minHeight: "297mm", padding: "12mm", fontFamily: "Helvetica, Arial, sans-serif" }}
@@ -42,7 +42,7 @@ const Sheet = ({ children }) => (
   </div>
 );
 
-const Letterhead = ({ title, period, inProgress }) => (
+export const Letterhead = ({ title, period, inProgress }) => (
   <div className="border-b-2 border-red-600 pb-3 mb-4">
     <div className="flex justify-between items-start gap-6">
       <div className="flex items-center gap-3">

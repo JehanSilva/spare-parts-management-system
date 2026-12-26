@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo, memo, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
-import { createSale, fetchActiveCarts, syncActiveCarts, lookupVehicle, suggestVehicles, createCustomerVehicle, updateCustomerVehicle, fetchRepairSuggestions, createRepairService } from "../services/api";
+import { createSale, fetchParts, fetchActiveCarts, syncActiveCarts, lookupVehicle, suggestVehicles, createCustomerVehicle, updateCustomerVehicle, fetchRepairSuggestions, createRepairService } from "../services/api";
 import { useParts } from "../context/PartsContext";
 import { useSettings } from "../context/SettingsContext";
 import BillingDocument from "../components/BillingDocument";
@@ -48,6 +48,7 @@ import {
   Link2,
   ShoppingBag,
 } from "lucide-react";
+import PaymentMethodPicker, { emptyPayment, paymentError, paymentPayload, pickMethodByKey } from "../components/PaymentMethodPicker";
 import { serverNow, shopNowLocal, shopToday } from "../services/clock";
 
 // Plates are compared without spaces or dashes, so "KT8" matches "KT-8352".
@@ -1122,6 +1123,83 @@ const PaymentModal = ({
 // markup/margin readout. Only typing a markup or margin moves a price, and
 // the toggle decides which: the selling price (from the buy price) or the
 // buy price (from the selling price).
+// --- Payment method, asked at Complete Sale whenever money is taken now ---
+// (full payment, or the part paid up front on a partial sale). Cash is
+// preselected so the everyday sale is just Enter. The picker itself is shared
+// with Sales History's Mark as Received.
+const PaymentMethodModal = ({ isOpen, amount, partial, busy, onCancel, onConfirm }) => {
+  const [payment, setPayment] = useState(emptyPayment);
+  const [error, setError] = useState("");
+  const confirmRef = useRef(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setPayment(emptyPayment());
+    setError("");
+    setTimeout(() => confirmRef.current?.focus(), 0);
+  }, [isOpen]);
+
+  if (!isOpen) return null;
+
+  const change = (next) => {
+    setPayment(next);
+    setError("");
+  };
+  const submit = () => {
+    if (busy) return;
+    const problem = paymentError(payment);
+    if (problem) return setError(problem);
+    onConfirm(paymentPayload(payment));
+  };
+  const onKeyDown = (e) => {
+    if (e.key === "Escape") return onCancel();
+    if (pickMethodByKey(e, change, payment)) return;
+    if (e.key === "Enter" && e.target.tagName === "INPUT") {
+      e.preventDefault();
+      submit();
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-[70] bg-black/50 flex items-end sm:items-center justify-center p-0 sm:p-4" onKeyDown={onKeyDown}>
+      <div className="bg-white w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl shadow-2xl overflow-hidden">
+        <div className="px-5 pt-5 pb-4 border-b border-gray-100 flex items-start justify-between gap-3">
+          <div>
+            <h3 className="text-lg font-extrabold text-gray-900">How is it being paid?</h3>
+            <p className="text-sm text-gray-500 mt-0.5">
+              {partial ? "Paid now (partial): " : "Amount: "}
+              <span className="font-bold text-gray-900">{formatMoney(amount)}</span>
+            </p>
+          </div>
+          <button onClick={onCancel} className="p-1.5 text-gray-400 hover:text-gray-700 hover:bg-gray-100 rounded-full" aria-label="Close">
+            <X size={18} />
+          </button>
+        </div>
+
+        <div className="p-5 space-y-4">
+          <PaymentMethodPicker value={payment} onChange={change} />
+          {error && <p className="text-sm font-semibold text-red-600">{error}</p>}
+        </div>
+
+        <div className="px-5 pb-5 flex gap-2">
+          <button onClick={onCancel} className="px-4 py-3 rounded-xl font-bold text-gray-600 bg-gray-100 hover:bg-gray-200">
+            Back
+          </button>
+          <button
+            ref={confirmRef}
+            onClick={submit}
+            disabled={busy}
+            className="flex-1 flex items-center justify-center gap-2 py-3 rounded-xl font-bold text-white bg-red-600 hover:bg-red-700 disabled:opacity-60"
+          >
+            {busy ? <Loader2 size={18} className="animate-spin" /> : <CheckCircle size={18} />}
+            Complete Sale
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 const OutsidePartModal = ({ isOpen, onClose, onSave, editItem }) => {
   const [name, setName] = useState("");
   const [quantity, setQuantity] = useState("1");
@@ -2707,6 +2785,69 @@ const POSPage = () => {
     );
   };
 
+  // 5.54 Refresh a part line from the inventory: picks up a price (or cost /
+  // minimum price) changed after the part was carted. Quantity is kept; a
+  // rupee discount is kept (capped at the new price) and its % recalculated.
+  // A price raised by hand for this sale is replaced by the catalog price.
+  const [refreshingLineId, setRefreshingLineId] = useState(null);
+  const latestPartById = useMemo(() => {
+    const map = new Map();
+    allParts.forEach((p) => map.set(p.id, p));
+    return map;
+  }, [allParts]);
+  const refreshCartLine = async (item) => {
+    setRefreshingLineId(item.id);
+    let fresh = null;
+    try {
+      // Straight from the server, so a change made on another device counts too.
+      const found = await fetchParts({ search: item.part_number });
+      fresh = (Array.isArray(found) ? found : found?.results || []).find((p) => p.id === item.id) || null;
+    } catch {
+      fresh = latestPartById.get(item.id) || null;
+    }
+    setRefreshingLineId(null);
+    if (!fresh) {
+      setAlertInfo({ type: "error", message: `${item.name} is no longer in the inventory.` });
+      return;
+    }
+    const oldPrice = parseFloat(item.sell_price) || 0;
+    const newPrice = parseFloat(fresh.sell_price) || 0;
+    setCarts((prev) =>
+      prev.map((c) => {
+        if (!c.items.some((i) => i.id === item.id && i.item_type !== "LABOR" && i.item_type !== "OUTSIDE")) return c;
+        return {
+          ...c,
+          items: c.items.map((line) => {
+            if (line.id !== item.id || line.item_type === "LABOR" || line.item_type === "OUTSIDE") return line;
+            const discountAmount = Math.min(parseFloat(line.discountAmount) || 0, newPrice);
+            return {
+              ...line,
+              ...fresh,
+              list_price: fresh.sell_price,
+              quantity: line.quantity,
+              discountAmount,
+              discountPercentInput:
+                discountAmount > 0 && newPrice > 0
+                  ? parseFloat(((discountAmount / newPrice) * 100).toFixed(2)).toString()
+                  : "",
+            };
+          }),
+        };
+      })
+    );
+    invalidateParts();
+    const stockNote =
+      item.quantity > fresh.stock_qty ? ` Only ${fresh.stock_qty} in stock now.` : "";
+    setAlertInfo(
+      oldPrice === newPrice
+        ? { type: "success", message: `${item.name} is already at the latest price (LKR ${newPrice.toLocaleString()}).${stockNote}` }
+        : {
+            type: "success",
+            message: `${item.name} updated: LKR ${oldPrice.toLocaleString()} → LKR ${newPrice.toLocaleString()}.${stockNote}`,
+          }
+    );
+  };
+
   // 5.55 Raise a part line's unit price for this sale only. The catalog
   // price is kept on the line as list_price; an existing rupee discount is
   // kept and its percent recalculated against the new price.
@@ -2952,7 +3093,11 @@ const POSPage = () => {
     proceedCheckout(mileageOverrideConfirmed);
   };
 
-  const proceedCheckout = async (forceMileageUpdate = false) => {
+  // Payment method prompt: proceedCheckout validates and, when money is taken
+  // now, opens it; submitSale sends the sale with the chosen method.
+  const [methodPrompt, setMethodPrompt] = useState(null); // { forceMileageUpdate, amount, partial }
+
+  const proceedCheckout = (forceMileageUpdate = false) => {
     let partialPaidNow = 0;
     if (paymentMode === "PARTIAL") {
       partialPaidNow = parseFloat(partialAmountPaid);
@@ -2967,6 +3112,19 @@ const POSPage = () => {
       }
     }
 
+    if (paymentMode === "CREDIT") {
+      submitSale(forceMileageUpdate, {});
+      return;
+    }
+    setMethodPrompt({
+      forceMileageUpdate,
+      amount: paymentMode === "PARTIAL" ? partialPaidNow : totalAmount,
+      partial: paymentMode === "PARTIAL",
+    });
+  };
+
+  const submitSale = async (forceMileageUpdate, paymentInfo) => {
+    const partialPaidNow = paymentMode === "PARTIAL" ? parseFloat(partialAmountPaid) : 0;
     setLoading(true);
 
     const fallbackCustomerName = vehicleLabel || vehicleNumber || "Walk-in Customer";
@@ -2986,6 +3144,7 @@ const POSPage = () => {
       ...(saleDate ? { created_at: saleDate } : {}),
       ...(isCredit ? { credit_note: creditNote.trim() } : {}),
       ...(paymentMode === "PARTIAL" ? { amount_paid: partialPaidNow } : {}),
+      ...paymentInfo,
       // A reversed sale being redone keeps its invoice number.
       ...(activeCart.originalSaleId ? { original_sale_id: activeCart.originalSaleId } : {}),
       items: cart.map((item) => {
@@ -3032,6 +3191,7 @@ const POSPage = () => {
 
     try {
       const result = await createSale(salePayload);
+      setMethodPrompt(null);
 
       const enrichedItems = result.items.map((saleItem) => {
         const partId = saleItem.part || saleItem.part_id;
@@ -3076,6 +3236,7 @@ const POSPage = () => {
       });
     } catch (error) {
       console.error("Sale Error:", error);
+      setMethodPrompt(null);
       const serverMessage =
         error.response?.data?.error || "Connection to server failed.";
       setAlertInfo({ type: "error", message: `Sale Failed: ${serverMessage}` });
@@ -3599,6 +3760,15 @@ const POSPage = () => {
           onClose={() => setAlertInfo({ type: "", message: "" })}
         />
       )}
+
+      <PaymentMethodModal
+        isOpen={!!methodPrompt}
+        amount={methodPrompt?.amount || 0}
+        partial={!!methodPrompt?.partial}
+        busy={loading}
+        onCancel={() => !loading && setMethodPrompt(null)}
+        onConfirm={(info) => submitSale(methodPrompt.forceMileageUpdate, info)}
+      />
 
       <ConfirmModal
         isOpen={showConfirm}
@@ -4253,6 +4423,30 @@ const POSPage = () => {
                             <Pencil size={14} />
                           </button>
                         )}
+                        {item.item_type !== "LABOR" && item.item_type !== "OUTSIDE" && (() => {
+                          // Amber when the inventory already shows a different price.
+                          const latest = latestPartById.get(item.id);
+                          const stale = latest && (parseFloat(latest.sell_price) || 0) !== cartLineListPrice(item);
+                          const busy = refreshingLineId === item.id;
+                          return (
+                            <button
+                              onClick={() => refreshCartLine(item)}
+                              disabled={busy}
+                              className={`p-1 rounded-full transition-colors ${
+                                stale
+                                  ? "text-amber-600 bg-amber-50 hover:bg-amber-100"
+                                  : "text-gray-300 hover:text-blue-600 hover:bg-blue-50"
+                              }`}
+                              title={
+                                stale
+                                  ? `Price changed in inventory (now LKR ${(parseFloat(latest.sell_price) || 0).toLocaleString()}) — click to update`
+                                  : "Refresh price from inventory"
+                              }
+                            >
+                              <RefreshCw size={14} className={busy ? "animate-spin" : ""} />
+                            </button>
+                          );
+                        })()}
                         <button
                           onClick={() => setItemToRemove(item)}
                           className="text-gray-300 hover:text-red-500 p-1 hover:bg-red-50 rounded-full transition-colors"

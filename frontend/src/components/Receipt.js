@@ -1,4 +1,5 @@
 import React, { forwardRef } from "react";
+import { paymentMethodText } from "./paymentMethod";
 import logo from "../assets/logo.png";
 import { getVehicleInfo } from "./billingVehicle";
 import { shopNowLocal } from "../services/clock";
@@ -212,6 +213,12 @@ const Receipt = forwardRef(({ sale, cartItems }, ref) => {
               <span>{formatLKR(parseFloat(sale.total_amount) - parseFloat(sale.amount_paid || 0))}</span>
             </div>
           </>
+        )}
+        {paymentMethodText(sale) && (
+          <div className="flex justify-between gap-2 text-sm font-bold">
+            <span className="shrink-0">Paid by:</span>
+            <span className="text-right">{paymentMethodText(sale)}</span>
+          </div>
         )}
         {sale && sale.payment_status === "CREDIT" && (
           <div className="flex justify-between text-sm font-bold">

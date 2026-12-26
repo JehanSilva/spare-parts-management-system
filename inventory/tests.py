@@ -13,7 +13,7 @@ from rest_framework.test import APIClient
 from rest_framework import status
 from django.urls import reverse
 from django.utils import timezone
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 from .text import title_case_name
 from .models import InterchangeGroup, Part, Vehicle, Supplier, Sale, SaleItem, ActiveCart, Employee, Attendance, Payroll, Holiday, RestockRecord, Customer, CustomerVehicle, Estimate, RepairService, VehicleInspection, inspection_overall_rating, PurchaseOrder, Quotation
@@ -916,6 +916,80 @@ class SalePaymentAPITest(TestCase):
         sale = Sale.objects.get(pk=response.data['id'])
         self.assertEqual(sale.payment_status, "PAID")
         self.assertEqual(sale.amount_paid, sale.total_amount)
+
+    def test_payment_method_cash_and_card(self):
+        response = self.client.post(
+            reverse('create_sale'),
+            self._sale_payload(payment_status="PAID", payment_method="card", payment_reference="AUTH 4411"),
+            format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.data['payment_method'], "CARD")
+        self.assertEqual(response.data['payment_reference'], "AUTH 4411")
+        self.assertEqual(response.data['cheque_number'], "")
+
+    def test_payment_method_cheque_details_saved(self):
+        response = self.client.post(
+            reverse('create_sale'),
+            self._sale_payload(
+                payment_status="PAID", payment_method="CHEQUE",
+                cheque_number="004512", cheque_bank="BOC Kandy", cheque_date="2026-12-30",
+            ),
+            format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        sale = Sale.objects.get(pk=response.data['id'])
+        self.assertEqual((sale.payment_method, sale.cheque_number, sale.cheque_bank), ("CHEQUE", "004512", "BOC Kandy"))
+        self.assertEqual(str(sale.cheque_date), "2026-12-30")
+
+    def test_cheque_without_number_rejected(self):
+        response = self.client.post(
+            reverse('create_sale'),
+            self._sale_payload(payment_status="PAID", payment_method="CHEQUE", cheque_bank="BOC"),
+            format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(Sale.objects.count(), 0)
+        self.part.refresh_from_db()
+        self.assertEqual(self.part.stock_qty, 10)
+
+    def test_unknown_payment_method_rejected(self):
+        response = self.client.post(
+            reverse('create_sale'), self._sale_payload(payment_method="BITCOIN"), format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_settlements_record_each_payment_method(self):
+        from inventory.models import SalePayment
+        sale_id = self.client.post(
+            reverse('create_sale'), self._sale_payload(payment_status="CREDIT"), format='json'
+        ).data['id']
+        url = reverse('mark_sale_paid', kwargs={'pk': sale_id})
+        r1 = self.client.post(url, {"amount": "500", "payment_method": "BANK_TRANSFER", "payment_reference": "TRF-9"}, format='json')
+        self.assertEqual(r1.status_code, status.HTTP_200_OK)
+        self.assertEqual(r1.data['payment_status'], "PARTIAL")
+        r2 = self.client.post(url, {"payment_method": "CHEQUE", "cheque_number": "778", "cheque_bank": "HNB"}, format='json')
+        self.assertEqual(r2.data['payment_status'], "PAID")
+        self.assertEqual([(p['payment_method'], p['amount']) for p in r2.data['payments']],
+                         [("BANK_TRANSFER", "500.00"), ("CHEQUE", "1500.00")])
+        self.assertEqual(SalePayment.objects.get(payment_method="CHEQUE").cheque_number, "778")
+
+    def test_settlement_cheque_without_number_rejected(self):
+        sale_id = self.client.post(
+            reverse('create_sale'), self._sale_payload(payment_status="CREDIT"), format='json'
+        ).data['id']
+        r = self.client.post(reverse('mark_sale_paid', kwargs={'pk': sale_id}), {"payment_method": "CHEQUE"}, format='json')
+        self.assertEqual(r.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(Sale.objects.get(pk=sale_id).payment_status, "CREDIT")
+
+    def test_full_credit_sale_records_no_method(self):
+        response = self.client.post(
+            reverse('create_sale'),
+            self._sale_payload(payment_status="CREDIT", payment_method="CASH"),
+            format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.data['payment_method'], "")
 
     def test_full_credit_sale(self):
         response = self.client.post(
@@ -4298,25 +4372,81 @@ class SupplierInvoiceChequeAPITest(TestCase):
 
     def test_past_cheques_auto_clear(self):
         today = timezone.localdate()
-        past = self._cheque("C1", 100, [], cheque_date=(today - timedelta(days=1)).isoformat())
+        # A week back has reached its clearing day whatever weekday today is.
+        past = self._cheque("C1", 100, [], cheque_date=(today - timedelta(days=7)).isoformat())
         due_today = self._cheque("C2", 100, [], cheque_date=today.isoformat())
         future = self._cheque("C3", 100, [], cheque_date=(today + timedelta(days=3)).isoformat())
         self.assertEqual(self._list_status(past)["status"], "CLEARED")
         self.assertEqual(self._list_status(due_today)["status"], "PENDING")
         self.assertEqual(self._list_status(future)["status"], "PENDING")
 
+    def test_clearing_day_is_the_next_banking_day(self):
+        from inventory.models import cheque_clearing_date
+        d = lambda day: date(2026, 12, day)   # Mon 21 ... Sun 27 Dec 2026
+        self.assertEqual(cheque_clearing_date(d(21)), d(22))   # Mon -> Tue
+        self.assertEqual(cheque_clearing_date(d(24)), d(25))   # Thu -> Fri
+        for weekend_ish in (25, 26, 27):                         # Fri / Sat / Sun -> Mon
+            self.assertEqual(cheque_clearing_date(d(weekend_ish)), d(28))
+        # A bank holiday on Monday pushes it to Tuesday.
+        self.assertEqual(cheque_clearing_date(d(25), {d(28)}), d(29))
+
+    def test_auto_clear_waits_for_the_clearing_day(self):
+        from inventory.models import SupplierCheque
+        friday = self._cheque("C1", 100, [], cheque_date="2026-12-25")
+        thursday = self._cheque("C2", 100, [], cheque_date="2026-12-24")
+        SupplierCheque.objects.filter(pk__in=[friday["id"], thursday["id"]]).update(status="PENDING")
+        status_of = lambda c: SupplierCheque.objects.get(pk=c["id"]).status
+        SupplierCheque.auto_clear(date(2026, 12, 25))           # Friday
+        self.assertEqual((status_of(thursday), status_of(friday)), ("CLEARED", "PENDING"))
+        SupplierCheque.auto_clear(date(2026, 12, 27))           # Sunday: still waiting
+        self.assertEqual(status_of(friday), "PENDING")
+        SupplierCheque.auto_clear(date(2026, 12, 28))           # Monday: cleared
+        self.assertEqual(status_of(friday), "CLEARED")
+
+    def test_poya_and_public_holidays_delay_clearing_but_shop_closed_does_not(self):
+        Holiday.objects.create(date=date(2026, 12, 28), holiday_type='POYA')
+        Holiday.objects.create(date=date(2026, 12, 29), holiday_type='SHOP_CLOSED')
+        cheque = self._cheque("C1", 100, [], cheque_date="2026-12-25")
+        row = next(r for r in self.client.get(reverse('get_supplier_cheques')).data if r["id"] == cheque["id"])
+        self.assertEqual(str(row["clearing_date"]), "2026-12-29")
+
     def test_marked_not_cleared_stays_pending(self):
         today = timezone.localdate()
-        cheque = self._cheque("C1", 100, [], cheque_date=(today - timedelta(days=2)).isoformat())
+        cheque = self._cheque("C1", 100, [], cheque_date=(today - timedelta(days=7)).isoformat())
         self.assertEqual(self._list_status(cheque)["status"], "CLEARED")
         response = self.client.post(reverse('set_supplier_cheque_status', args=[cheque["id"]]), {"status": "PENDING"}, format='json')
         self.assertTrue(response.data["hold_pending"])
         row = self._list_status(cheque)
         self.assertEqual((row["status"], row["hold_pending"]), ("PENDING", True))
         # Moving it to a new date drops the hold; it clears again once that date passes.
-        new_date = (today - timedelta(days=1)).isoformat()
+        new_date = (today - timedelta(days=8)).isoformat()
         self.client.put(reverse('update_supplier_cheque', args=[cheque["id"]]), {"cheque_date": new_date}, format='json')
         self.assertEqual(self._list_status(cheque)["status"], "CLEARED")
+
+    def test_not_cleared_with_a_retry_date_clears_on_that_day(self):
+        from inventory.models import SupplierCheque
+        today = timezone.localdate()
+        cheque = self._cheque("C1", 100, [], cheque_date=(today - timedelta(days=7)).isoformat())
+        url = reverse('set_supplier_cheque_status', args=[cheque["id"]])
+        past = self.client.post(url, {"status": "PENDING", "retry_clear_date": (today - timedelta(days=1)).isoformat()}, format='json')
+        self.assertEqual(past.status_code, 400)
+        retry = today + timedelta(days=2)
+        row = self.client.post(url, {"status": "PENDING", "retry_clear_date": retry.isoformat()}, format='json').data
+        self.assertEqual((row["status"], row["hold_pending"], str(row["retry_clear_date"])), ("PENDING", True, retry.isoformat()))
+        SupplierCheque.auto_clear(today + timedelta(days=1))
+        self.assertEqual(SupplierCheque.objects.get(pk=cheque["id"]).status, "PENDING")
+        SupplierCheque.auto_clear(retry)
+        obj = SupplierCheque.objects.get(pk=cheque["id"])
+        self.assertEqual((obj.status, obj.hold_pending, obj.retry_clear_date), ("CLEARED", False, None))
+
+    def test_not_cleared_without_a_date_waits_for_a_manual_clear(self):
+        from inventory.models import SupplierCheque
+        today = timezone.localdate()
+        cheque = self._cheque("C1", 100, [], cheque_date=(today - timedelta(days=7)).isoformat())
+        self.client.post(reverse('set_supplier_cheque_status', args=[cheque["id"]]), {"status": "PENDING"}, format='json')
+        SupplierCheque.auto_clear(today + timedelta(days=60))
+        obj = SupplierCheque.objects.get(pk=cheque["id"])
+        self.assertEqual((obj.status, obj.retry_clear_date), ("PENDING", None))
 
     def test_supplier_cheque_without_invoice(self):
         cheque = self._cheque("C1", 5000, [])

@@ -1,6 +1,7 @@
 from django.db import models
 from django.db.models.functions import Lower
 from django.utils import timezone
+from datetime import timedelta
 import uuid
 
 from .text import title_case_name
@@ -208,8 +209,44 @@ class Sale(models.Model):
     mileage = models.PositiveIntegerField(null=True, blank=True, help_text="Vehicle's odometer reading at the time of this job, if known")
     notes = models.TextField(blank=True, help_text="Notes about the repair/job performed")
 
+    # How the money taken at checkout (amount_paid) was paid. Blank on a full
+    # credit sale (nothing taken) and on sales from before this was recorded.
+    PAYMENT_METHOD_CHOICES = [
+        ('CASH', 'Cash'),
+        ('CARD', 'Card'),
+        ('BANK_TRANSFER', 'Bank Transfer'),
+        ('CHEQUE', 'Cheque'),
+    ]
+    payment_method = models.CharField(max_length=15, choices=PAYMENT_METHOD_CHOICES, blank=True, default='')
+    payment_reference = models.CharField(max_length=100, blank=True, default='', help_text="Card approval code / bank transfer reference, if noted")
+    cheque_number = models.CharField(max_length=30, blank=True, default='')
+    cheque_bank = models.CharField(max_length=100, blank=True, default='', help_text="Bank (and branch) the customer's cheque is drawn on")
+    cheque_date = models.DateField(null=True, blank=True, help_text="Date written on the customer's cheque")
+
     def __str__(self):
         return f"Sale {str(self.id)[:8]} - {self.customer_name} ({self.status})"
+
+class SalePayment(models.Model):
+    """
+    Money received against a credit / part-paid sale after checkout (Mark as
+    Received in Sales History), with how it was paid. What was taken at
+    checkout itself stays on the Sale (amount_paid at the time, payment_method).
+    """
+    sale = models.ForeignKey(Sale, on_delete=models.CASCADE, related_name='payments')
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    received_at = models.DateTimeField(default=timezone.now)
+    payment_method = models.CharField(max_length=15, choices=Sale.PAYMENT_METHOD_CHOICES, blank=True, default='')
+    payment_reference = models.CharField(max_length=100, blank=True, default='')
+    cheque_number = models.CharField(max_length=30, blank=True, default='')
+    cheque_bank = models.CharField(max_length=100, blank=True, default='')
+    cheque_date = models.DateField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['received_at']
+
+    def __str__(self):
+        return f"{self.amount} on sale {str(self.sale_id)[:8]} ({self.payment_method or 'unrecorded'})"
+
 
 class SaleItem(models.Model):
     ITEM_TYPE_CHOICES = [
@@ -828,6 +865,32 @@ class ChequeBook(models.Model):
         return f"{self.bank.label}: {self.first_leaf}–{self.last_leaf}"
 
 
+# Holiday types banks are closed on — cheques don't clear on these days.
+# SHOP_CLOSED / OTHER are the shop's own days off; banks still work.
+BANK_HOLIDAY_TYPES = ('POYA', 'PUBLIC', 'MERCANTILE')
+
+
+def bank_holiday_dates(start=None):
+    """Dates of bank holidays (from the Holiday list), optionally from `start` on."""
+    qs = Holiday.objects.filter(holiday_type__in=BANK_HOLIDAY_TYPES)
+    if start is not None:
+        qs = qs.filter(date__gte=start)
+    return set(qs.values_list('date', flat=True))
+
+
+def cheque_clearing_date(cheque_date, holidays=frozenset()):
+    """
+    The day the bank actually clears a cheque — the money leaves the account:
+    the first banking day *after* the date written on it. So a cheque dated
+    Monday clears Tuesday, and one dated Friday, Saturday or Sunday clears on
+    Monday. Weekends and bank holidays (Poya, public, mercantile) are skipped.
+    """
+    day = cheque_date + timedelta(days=1)
+    while day.weekday() >= 5 or day in holidays:
+        day += timedelta(days=1)
+    return day
+
+
 class SupplierCheque(models.Model):
     """
     A cheque we've written. cheque_date is the date written on it (when it can
@@ -865,10 +928,15 @@ class SupplierCheque(models.Model):
     issued_date = models.DateField(default=timezone.localdate, help_text="Day the cheque was handed over")
     amount = models.DecimalField(max_digits=12, decimal_places=2)
     status = models.CharField(max_length=10, choices=STATUS_CHOICES, default=STATUS_PENDING)
-    # Pending cheques are marked cleared automatically once their date has
-    # passed. Setting one back to pending by hand sets this, so it stays
-    # "not cleared" until someone clears it.
+    # Pending cheques are marked cleared automatically on their clearing day
+    # (cheque_clearing_date: the next banking day after the cheque date).
+    # Setting one back to pending by hand sets this, so it stays "not
+    # cleared" until someone clears it.
     hold_pending = models.BooleanField(default=False)
+    # When marked "not cleared", the day the bank is expected to try it again.
+    # Auto-clear clears a held cheque on this day; left empty, it stays not
+    # cleared until someone clears it by hand.
+    retry_clear_date = models.DateField(null=True, blank=True)
     notes = models.TextField(blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -887,11 +955,32 @@ class SupplierCheque(models.Model):
 
     @classmethod
     def auto_clear(cls, today=None):
-        """Mark pending cheques whose date has passed as cleared (unless held back by hand)."""
+        """
+        Mark pending cheques cleared once their clearing day (the next banking
+        day after the cheque date) has come — unless held back by hand.
+        """
         today = today or timezone.localdate()
-        return cls.objects.filter(
-            status=cls.STATUS_PENDING, hold_pending=False, cheque_date__lt=today,
-        ).update(status=cls.STATUS_CLEARED, updated_at=timezone.now())
+        # Held back as "not cleared" with a new date to try: clear on that day.
+        retried = cls.objects.filter(
+            status=cls.STATUS_PENDING, hold_pending=True, retry_clear_date__lte=today,
+        ).update(status=cls.STATUS_CLEARED, hold_pending=False, retry_clear_date=None, updated_at=timezone.now())
+        # Only a cheque dated before today can have reached its clearing day.
+        candidates = list(
+            cls.objects.filter(status=cls.STATUS_PENDING, hold_pending=False, cheque_date__lt=today)
+            .values_list('pk', 'cheque_date')
+        )
+        if not candidates:
+            return retried
+        holidays = bank_holiday_dates(min(d for _, d in candidates))
+        due = [pk for pk, d in candidates if cheque_clearing_date(d, holidays) <= today]
+        if not due:
+            return retried
+        return retried + cls.objects.filter(pk__in=due).update(status=cls.STATUS_CLEARED, updated_at=timezone.now())
+
+    def clearing_date(self, holidays=None):
+        return cheque_clearing_date(
+            self.cheque_date, bank_holiday_dates(self.cheque_date) if holidays is None else holidays
+        )
 
     @property
     def payee_name(self):

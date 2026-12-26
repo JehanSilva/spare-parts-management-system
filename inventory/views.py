@@ -12,7 +12,7 @@ from datetime import date, datetime, timedelta
 from django.db.models.functions import TruncDate, Coalesce, Replace, Upper
 from rest_framework import status
 from django.db.models import Sum, F, Value, DecimalField, Count, Min, Max
-from .models import InterchangeGroup, Part, Supplier, Sale, SaleItem, ActiveCart, Employee, Attendance, Payroll, Holiday, RestockRecord, Customer, CustomerVehicle, Estimate, RepairService, VehicleInspection, INSPECTION_NUMBER_START, Quotation, QuotationItem, PurchaseOrder, PurchaseOrderItem, SupplierInvoice, SupplierCheque, ChequeAllocation, ChequeBank, ChequeBook, ShopSettings
+from .models import InterchangeGroup, Part, Supplier, Sale, SaleItem, SalePayment, ActiveCart, Employee, Attendance, Payroll, Holiday, RestockRecord, Customer, CustomerVehicle, Estimate, RepairService, VehicleInspection, INSPECTION_NUMBER_START, Quotation, QuotationItem, PurchaseOrder, PurchaseOrderItem, SupplierInvoice, SupplierCheque, ChequeAllocation, ChequeBank, ChequeBook, ShopSettings
 from .serializers import PartSerializer, SupplierSerializer, SaleSerializer, PartMinimalSerializer, ActiveCartSerializer, EmployeeSerializer, AttendanceSerializer, PayrollSerializer, HolidaySerializer, RestockEntrySerializer, RestockRecordSerializer, CustomerSerializer, CustomerVehicleSerializer, EstimateSerializer, RepairServiceSerializer, VehicleInspectionSerializer, QuotationSerializer, build_vehicle_registry_context, PurchaseOrderSerializer, SupplierInvoiceSerializer, SupplierChequeSerializer, ChequeBankSerializer, ChequeBookSerializer, invoice_payment_info
 from decimal import Decimal, InvalidOperation
 from .models import Vehicle, normalize_repair_description
@@ -1321,6 +1321,37 @@ def _resolve_sale_datetime(value):
     return parsed, None
 
 
+def _resolve_payment_method(data, money_taken):
+    """
+    Read payment_method and its details from a checkout payload.
+    Returns (fields for Sale, error message or None). The method is optional
+    for API callers that don't send one (left blank = not recorded); the POS
+    always asks for it.
+    """
+    blank = {'payment_method': '', 'payment_reference': '', 'cheque_number': '', 'cheque_bank': '', 'cheque_date': None}
+    method = str(data.get('payment_method') or '').strip().upper()
+    if not money_taken or not method:
+        return blank, None
+    if method not in dict(Sale.PAYMENT_METHOD_CHOICES):
+        return blank, "Unknown payment method."
+    fields = dict(blank, payment_method=method)
+    if method in ('CARD', 'BANK_TRANSFER'):
+        fields['payment_reference'] = str(data.get('payment_reference') or '').strip()[:100]
+    elif method == 'CHEQUE':
+        number = str(data.get('cheque_number') or '').strip()
+        if not number:
+            return blank, "Enter the cheque number."
+        fields['cheque_number'] = number[:30]
+        fields['cheque_bank'] = str(data.get('cheque_bank') or '').strip()[:100]
+        raw_date = data.get('cheque_date')
+        if raw_date:
+            try:
+                fields['cheque_date'] = date.fromisoformat(str(raw_date)[:10])
+            except ValueError:
+                return blank, "The cheque date is not a valid date."
+    return fields, None
+
+
 @api_view(['POST'])
 @transaction.atomic # <--- 1. This Decorator makes the entire function safe
 def create_sale(request):
@@ -1447,6 +1478,12 @@ def create_sale(request):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
+    # 2c. How the money taken now was paid. Nothing taken (full credit) means
+    # nothing to record. A cheque needs at least its number.
+    payment_fields, payment_error = _resolve_payment_method(data, amount_paid > 0)
+    if payment_error:
+        return Response({"error": payment_error}, status=status.HTTP_400_BAD_REQUEST)
+
     # A redone sale keeps the id — and so the invoice number — it had before
     # it was reversed, as long as nothing else has taken it since.
     reuse_id = None
@@ -1471,6 +1508,7 @@ def create_sale(request):
         credit_note=credit_note,
         mileage=mileage,
         notes=notes,
+        **payment_fields,
         **({'created_at': created_at} if created_at else {}),
     )
 
@@ -1548,7 +1586,7 @@ def create_sale(request):
 def get_all_sales(request):
     # Order by creation date descending (newest first). select_related on the
     # customer keeps SaleSerializer.customer_phone from firing a query per sale.
-    sales = list(Sale.objects.select_related('customer').all().order_by('-created_at'))
+    sales = list(Sale.objects.select_related('customer').prefetch_related('payments').all().order_by('-created_at'))
     # Same idea for the vehicle registry, which has no FK to join on.
     serializer = SaleSerializer(sales, many=True, context=build_vehicle_registry_context(sales))
     return Response(serializer.data)
@@ -1702,7 +1740,8 @@ def reverse_sale(request, pk):
 def mark_sale_paid(request, pk):
     """
     Settle a credit (pay-later) or partially-paid sale's outstanding balance.
-    POST body: { "amount": <optional> } — an amount less than the remaining
+    POST body: { "amount": <optional>, "payment_method": ..., cheque/reference
+    details } — each call is kept as a SalePayment. An amount less than the remaining
     balance records a further partial payment (status stays/becomes PARTIAL);
     omitting it (or sending the full remaining balance) settles it in full.
     """
@@ -1728,7 +1767,13 @@ def mark_sale_paid(request, pk):
         if settle_amount > due:
             return Response({"error": f"Amount exceeds the outstanding balance of {due}."}, status=status.HTTP_400_BAD_REQUEST)
 
+    # How this payment was made; the Sales History asks for it.
+    payment_fields, payment_error = _resolve_payment_method(request.data, True)
+    if payment_error:
+        return Response({"error": payment_error}, status=status.HTTP_400_BAD_REQUEST)
+
     new_paid = already_paid + settle_amount
+    SalePayment.objects.create(sale=sale, amount=settle_amount, **payment_fields)
     if new_paid >= total:
         sale.amount_paid = total
         sale.payment_status = 'PAID'
@@ -4454,6 +4499,7 @@ def _save_cheque(data, cheque=None):
     elif cheque.cheque_date != cheque_date:
         # A new date is a fresh start: it clears on its own once that date passes.
         cheque.hold_pending = False
+        cheque.retry_clear_date = None
     cheque.supplier = supplier
     cheque.payee = '' if supplier else payee
     cheque.cheque_number = cheque_number
@@ -4612,10 +4658,21 @@ def set_supplier_cheque_status(request, pk):
         cheque.status = new_status
         # Set back to pending by hand after its date: it hasn't cleared, so
         # don't let the auto-clear flip it straight back.
+        today = timezone.localdate()
         cheque.hold_pending = (
-            new_status == SupplierCheque.STATUS_PENDING and cheque.cheque_date < timezone.localdate()
+            new_status == SupplierCheque.STATUS_PENDING and cheque.cheque_date < today
         )
-        cheque.save(update_fields=['status', 'hold_pending', 'updated_at'])
+        # Optionally, the day the bank will try it again — auto-cleared then.
+        # Without one it waits until someone clears it by hand.
+        retry = None
+        if cheque.hold_pending and request.data.get('retry_clear_date'):
+            retry = parse_date(str(request.data.get('retry_clear_date')))
+            if retry is None:
+                return Response({"error": "Invalid clearing date."}, status=status.HTTP_400_BAD_REQUEST)
+            if retry < today:
+                return Response({"error": "The new clearing date can't be in the past."}, status=status.HTTP_400_BAD_REQUEST)
+        cheque.retry_clear_date = retry
+        cheque.save(update_fields=['status', 'hold_pending', 'retry_clear_date', 'updated_at'])
     return Response(SupplierChequeSerializer(_cheque_queryset().get(pk=pk)).data)
 
 

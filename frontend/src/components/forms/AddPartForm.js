@@ -315,10 +315,12 @@ const AddPartForm = ({ onSubmit, onCancel, editingPart }) => {
   };
 
   // --- Filter Vehicles based on search ---
+  // Word by word, in any order and with any spacing: "corolla toyota",
+  // "toyota  corolla" and "2015 corolla" all find a 2015 Toyota Corolla.
+  const vehicleWords = vehicleSearch.toLowerCase().split(/\s+/).filter(Boolean);
   const filteredVehicles = vehicles.filter((v) => {
-    const yearStr = v.year ? `${v.year} ` : "";
-    const fullName = `${yearStr}${v.make} ${v.model}`.toLowerCase();
-    return fullName.includes(vehicleSearch.trim().toLowerCase());
+    const fullName = `${v.year || ""} ${v.make || ""} ${v.model || ""}`.toLowerCase();
+    return vehicleWords.every((w) => fullName.includes(w));
   });
 
   const handleSubmit = async (e) => {

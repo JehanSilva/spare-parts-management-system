@@ -1,4 +1,5 @@
 import React from "react";
+import Breadcrumbs from "./components/Breadcrumbs";
 import {
   createBrowserRouter,
   RouterProvider,
@@ -44,7 +45,10 @@ const Layout = ({ children }) => {
   return (
     <div className="min-h-screen bg-gray-50 font-sans">
       <Navbar />
-      <div className="container mx-auto">{children}</div>
+      <div className="container mx-auto">
+        <Breadcrumbs />
+        {children}
+      </div>
     </div>
   );
 };

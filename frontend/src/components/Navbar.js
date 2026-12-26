@@ -30,7 +30,7 @@ import { logoutUser } from "../services/api";
 import { shopNowLocal } from "../services/clock";
 
 // Everyday pages get their own tab.
-const NAV_ITEMS = [
+export const NAV_ITEMS = [
   { path: "/", label: "Home", icon: Home },
   { path: "/pos", label: "POS", icon: ShoppingCart },
   { path: "/inventory", label: "Inventory", icon: Package },
@@ -41,7 +41,7 @@ const NAV_ITEMS = [
 ];
 
 // Every other page lives in the "More" dropdown.
-const MORE_ITEMS = [
+export const MORE_ITEMS = [
   { path: "/quotations", label: "Quotations", icon: FileSignature, desc: "Spare-parts price quotes for customers" },
   { path: "/estimates", label: "Estimates", icon: ClipboardList, desc: "Insurance repair estimates" },
   { path: "/purchase-orders", label: "Purchase Orders", icon: PackagePlus, desc: "Order parts from suppliers & receive stock" },

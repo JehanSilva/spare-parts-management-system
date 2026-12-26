@@ -100,10 +100,18 @@ const CHEQUE_BADGE = {
   CANCELLED: "bg-gray-200 text-gray-500 border-gray-300 line-through",
 };
 
-// How a cheque reads: the server marks pending cheques cleared once their date
-// passes, so a pending one with a past date is one marked "not cleared" by hand.
+// The day the bank clears a cheque (server-computed: the next banking day after
+// the cheque date, skipping weekends and bank holidays).
+// A cheque marked "not cleared" with a new date to try clears on that date.
+const clearingDay = (c) => String(c.retry_clear_date || c.clearing_date || c.cheque_date);
+
+// How a cheque reads: the server marks pending cheques cleared on their
+// clearing day, so a pending one past it is one marked "not cleared" by hand.
 const chequeState = (c) =>
-  c.status === "PENDING" && String(c.cheque_date) < localISO() ? "NOT_CLEARED" : c.status;
+  c.status === "PENDING" &&
+  (c.clearing_date ? String(c.clearing_date) <= localISO() : String(c.cheque_date) < localISO())
+    ? "NOT_CLEARED"
+    : c.status;
 const STATE_LABEL = { PENDING: "pending", NOT_CLEARED: "not cleared", CLEARED: "cleared", CANCELLED: "cancelled" };
 
 const ChequeBadge = ({ cheque, className = "" }) => {
@@ -112,6 +120,75 @@ const ChequeBadge = ({ cheque, className = "" }) => {
     <span className={`inline-block px-2 py-0.5 rounded-full border text-[10px] font-bold uppercase ${CHEQUE_BADGE[state]} ${className}`}>
       {STATE_LABEL[state]}
     </span>
+  );
+};
+
+// --- "Not cleared" dialog: optionally pick the day the bank will try again ---
+// With a date the cheque is cleared automatically on it; skipped, it stays
+// not cleared until someone marks it cleared by hand.
+const NotClearedModal = ({ cheque, changing, onClose, onSubmit }) => {
+  const [date, setDate] = useState(cheque.retry_clear_date ? String(cheque.retry_clear_date) : "");
+  const [busy, setBusy] = useState(false);
+  const today = localISO();
+  const submit = async (retryDate) => {
+    setBusy(true);
+    try {
+      await onSubmit(retryDate);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm" onClick={onClose}>
+      <div className="bg-white rounded-2xl shadow-xl w-full max-w-md overflow-hidden" onClick={(e) => e.stopPropagation()}>
+        <div className="p-5 border-b border-gray-100">
+          <h3 className="font-bold text-lg text-gray-900">
+            {changing ? "Change clearing date" : "Mark not cleared"} — cheque {cheque.cheque_number}
+          </h3>
+          <p className="text-sm text-gray-500 mt-1">
+            {changing
+              ? "Set the day the bank will try this cheque again, or clear the date to keep it waiting."
+              : "The bank hasn't cleared this cheque. If you know when it will be presented again, set that date and it will be marked cleared automatically on that day."}
+          </p>
+        </div>
+        <div className="p-5 space-y-2">
+          <label className="block text-xs font-bold uppercase tracking-wider text-gray-500">New clearing date (optional)</label>
+          <input
+            type="date"
+            min={today}
+            value={date}
+            onChange={(e) => setDate(e.target.value)}
+            className="w-full px-3 py-2 rounded-lg border border-gray-300 focus:ring-2 focus:ring-amber-200 focus:border-amber-500 outline-none"
+          />
+          <p className="text-xs text-gray-500">
+            {date
+              ? `It will be marked cleared on ${dayLabel(date)}.`
+              : "Not sure? Skip it — the cheque stays not cleared until you mark it cleared yourself."}
+          </p>
+        </div>
+        <div className="p-5 pt-0 flex flex-col-reverse sm:flex-row gap-2">
+          <button type="button" onClick={onClose} disabled={busy} className="sm:flex-none px-4 py-2.5 rounded-xl border border-gray-200 text-sm font-bold text-gray-600 hover:bg-gray-50">
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={() => submit(null)}
+            disabled={busy}
+            className="flex-1 px-4 py-2.5 rounded-xl border border-amber-300 bg-amber-50 text-sm font-bold text-amber-800 hover:bg-amber-100"
+          >
+            {changing ? "No date — wait" : "Skip — no date"}
+          </button>
+          <button
+            type="button"
+            onClick={() => submit(date)}
+            disabled={busy || !date || date < today}
+            className="flex-1 px-4 py-2.5 rounded-xl bg-amber-600 text-white text-sm font-bold hover:bg-amber-700 disabled:opacity-50"
+          >
+            Save date
+          </button>
+        </div>
+      </div>
+    </div>
   );
 };
 
@@ -360,11 +437,12 @@ const fifoAllocate = (rows, queue) => {
 };
 
 // Saved (not cancelled) cheques grouped by cheque date: { "2026-11-02": { count, total, items } }.
-const chequesByDay = (cheques, excludeId) => {
+// Bucketed by cheque date, or by clearing day (when the money actually leaves).
+const chequesByDay = (cheques, excludeId, byClearing = false) => {
   const map = {};
   cheques.forEach((c) => {
     if (c.status === "CANCELLED" || c.id === excludeId) return;
-    const day = String(c.cheque_date);
+    const day = byClearing ? clearingDay(c) : String(c.cheque_date);
     if (!map[day]) map[day] = { count: 0, total: 0, cleared: 0, items: [] };
     map[day].count += 1;
     map[day].total += cents(c.amount);
@@ -402,8 +480,9 @@ const ChequeCalendar = ({
   selectedDate,
   onPickDay,
   large = false,
+  byClearing = false,
 }) => {
-  const saved = useMemo(() => chequesByDay(cheques, excludeId), [cheques, excludeId]);
+  const saved = useMemo(() => chequesByDay(cheques, excludeId, byClearing), [cheques, excludeId, byClearing]);
   const draftDays = useMemo(() => {
     const map = {};
     drafts.forEach((d) => {
@@ -1894,6 +1973,13 @@ const SupplierPaymentsPage = () => {
   const [cashInvoice, setCashInvoice] = useState(null); // invoice being paid in cash
   const [calMonth, setCalMonth] = useState(() => localISO().slice(0, 7));
   const [calDay, setCalDay] = useState(() => localISO());
+  // Calendar tab: place cheques on the day they clear (money leaves the
+  // account) or on the date written on them. Remembered on this device.
+  const [calByClearing, setCalByClearing] = useState(() => localStorage.getItem("nss_cheque_cal_mode") !== "WRITTEN");
+  const switchCalMode = (byClearing) => {
+    setCalByClearing(byClearing);
+    localStorage.setItem("nss_cheque_cal_mode", byClearing ? "CLEARING" : "WRITTEN");
+  };
   const [confirm, setConfirm] = useState(null); // { title, message, action, label }
 
   const setParam = (changes) => {
@@ -1995,6 +2081,25 @@ const SupplierPaymentsPage = () => {
 
   const filterSupplierName = supplierFilter && suppliers.find((s) => String(s.id) === supplierFilter)?.name;
 
+  // "Not cleared" dialog: { cheque, changing } — changing = it's already held.
+  const [notCleared, setNotCleared] = useState(null);
+  const submitNotCleared = async (retryDate) => {
+    const { cheque } = notCleared;
+    try {
+      await setSupplierChequeStatus(cheque.id, "PENDING", retryDate ? { retry_clear_date: retryDate } : {});
+      setNotCleared(null);
+      setAlertInfo({
+        type: "success",
+        message: retryDate
+          ? `Cheque ${cheque.cheque_number} will be marked cleared on ${dayLabel(retryDate)}.`
+          : `Cheque ${cheque.cheque_number} marked not cleared.`,
+      });
+      load();
+    } catch (err) {
+      showError(errorText(err, "That didn't work."));
+    }
+  };
+
   const chequeAction = (c, status, label) =>
     setConfirm({
       title: `${label} cheque ${c.cheque_number}?`,
@@ -2024,6 +2129,14 @@ const SupplierPaymentsPage = () => {
         onConfirm={runConfirmed}
         onCancel={() => setConfirm(null)}
       />
+      {notCleared && (
+        <NotClearedModal
+          cheque={notCleared.cheque}
+          changing={notCleared.changing}
+          onClose={() => setNotCleared(null)}
+          onSubmit={submitNotCleared}
+        />
+      )}
       {invoiceModal && (
         <InvoiceModal
           invoice={invoiceModal.invoice}
@@ -2369,14 +2482,44 @@ const SupplierPaymentsPage = () => {
           (() => {
             const calCheques = cheques.filter(bySupplier);
             const calInvoices = invoices.filter(bySupplier);
-            const dayCheques = calCheques.filter((c) => String(c.cheque_date) === calDay);
+            // By clearing day (when money leaves the account) or by cheque date.
+            const dayCheques = calCheques.filter(
+              (c) => c.status !== "CANCELLED" && (calByClearing ? clearingDay(c) : String(c.cheque_date)) === calDay
+            );
             const dayLive = dayCheques.filter((c) => c.status !== "CANCELLED");
             const dayDue = calInvoices.filter((inv) => String(inv.due_date) === calDay && inv.payment_status !== "PAID");
             return (
               <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_320px] gap-4">
                 <div className="bg-white rounded-2xl border border-gray-200 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                    <div className="inline-flex bg-gray-100 rounded-xl p-1" role="tablist" aria-label="Show cheques by">
+                      {[
+                        { id: true, label: "Clearing date" },
+                        { id: false, label: "Cheque date" },
+                      ].map((opt) => (
+                        <button
+                          key={opt.label}
+                          type="button"
+                          role="tab"
+                          aria-selected={calByClearing === opt.id}
+                          onClick={() => switchCalMode(opt.id)}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                            calByClearing === opt.id ? "bg-white text-gray-900 shadow-sm" : "text-gray-500 hover:text-gray-800"
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                    <p className="text-xs text-gray-500">
+                      {calByClearing
+                        ? "On the day the bank clears them — the next banking day (Fri, Sat & Sun cheques clear Monday)."
+                        : "On the date written on each cheque."}
+                    </p>
+                  </div>
                   <ChequeCalendar
                     large
+                    byClearing={calByClearing}
                     month={calMonth}
                     onMonthChange={setCalMonth}
                     cheques={calCheques}
@@ -2390,7 +2533,7 @@ const SupplierPaymentsPage = () => {
                   <p className="text-sm text-gray-500 mb-3">
                     {dayLive.length
                       ? `${dayLive.length} cheque${dayLive.length === 1 ? "" : "s"} · ${formatLKR(fromCents(dayLive.reduce((n, c) => n + cents(c.amount), 0)))}`
-                      : "No cheques on this day"}
+                      : calByClearing ? "No cheques clear on this day" : "No cheques dated this day"}
                   </p>
                   <div className="space-y-2">
                     {dayCheques.map((c) => (
@@ -2622,12 +2765,31 @@ const SupplierPaymentsPage = () => {
                     <td data-label="Amount" className="p-3 text-right whitespace-nowrap font-bold">{formatLKR(c.amount)}</td>
                     <td data-label="Status" className="p-3">
                       <ChequeBadge cheque={c} />
+                      {chequeState(c) === "PENDING" && c.clearing_date && (
+                        <span className="block mt-1 text-[11px] text-gray-500 whitespace-nowrap" title="The next banking day after the cheque date">
+                          Clears {dayLabel(String(c.clearing_date))}
+                        </span>
+                      )}
+                      {chequeState(c) === "NOT_CLEARED" && (
+                        <span className="block mt-1 text-[11px] text-amber-700 whitespace-nowrap">
+                          {c.retry_clear_date ? `Retry ${dayLabel(String(c.retry_clear_date))}` : "Clear by hand"}
+                        </span>
+                      )}
                     </td>
                     <td className="p-3 m-actions">
                       <div className="flex justify-end gap-1">
                         {c.status === "PENDING" && (
                           <button onClick={() => chequeAction(c, "CLEARED", "Mark cleared")} className="p-1.5 rounded-lg text-green-600 hover:bg-green-50" title="Mark cleared">
                             <CheckCircle2 size={16} />
+                          </button>
+                        )}
+                        {chequeState(c) === "NOT_CLEARED" && (
+                          <button
+                            onClick={() => setNotCleared({ cheque: c, changing: true })}
+                            className="p-1.5 rounded-lg text-amber-600 hover:bg-amber-50"
+                            title="Set the day it clears"
+                          >
+                            <CalendarClock size={15} />
                           </button>
                         )}
                         {c.status !== "CANCELLED" ? (
@@ -2646,7 +2808,7 @@ const SupplierPaymentsPage = () => {
                         )}
                         {c.status === "CLEARED" && (
                           String(c.cheque_date) < localISO() ? (
-                            <button onClick={() => chequeAction(c, "PENDING", "Mark not cleared")} className="p-1.5 rounded-lg text-amber-600 hover:bg-amber-50" title="Mark as not cleared">
+                            <button onClick={() => setNotCleared({ cheque: c, changing: false })} className="p-1.5 rounded-lg text-amber-600 hover:bg-amber-50" title="Mark as not cleared">
                               <Undo2 size={15} />
                             </button>
                           ) : (

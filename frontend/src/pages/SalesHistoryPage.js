@@ -1,4 +1,6 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
+import { paymentMethodText } from "../components/paymentMethod";
+import PaymentMethodPicker, { emptyPayment, paymentError, paymentPayload, pickMethodByKey } from "../components/PaymentMethodPicker";
 import { useNavigate } from "react-router-dom";
 import { fetchSales, fetchParts, updateSale, cancelSale, reverseSale, markSaleAsPaid } from "../services/api";
 import BillingDocument from "../components/BillingDocument";
@@ -29,6 +31,7 @@ import {
   MessageCircle,
   ChevronLeft,
   ChevronRight,
+  X,
 } from "lucide-react";
 import { shopToday } from "../services/clock";
 
@@ -317,15 +320,59 @@ const ReverseSaleModal = ({ isOpen, sale, onClose, onConfirm, loading }) => {
   );
 };
 
+// --- Payments received on a sale: at checkout, then each Mark as Received ---
+// What was taken at checkout is amount_paid minus the later payments.
+const SalePaymentsBox = ({ sale, compact = false }) => {
+  const later = sale.payments || [];
+  const laterTotal = later.reduce((n, p) => n + (parseFloat(p.amount) || 0), 0);
+  const atCheckout = Math.max((parseFloat(sale.amount_paid) || 0) - laterTotal, 0);
+  const rows = [];
+  if (atCheckout > 0.005 && (paymentMethodText(sale) || later.length)) {
+    rows.push({ key: "checkout", when: "At checkout", amount: atCheckout, how: paymentMethodText(sale) || "Not recorded" });
+  }
+  later.forEach((p) =>
+    rows.push({
+      key: p.id,
+      when: new Date(p.received_at).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }),
+      amount: parseFloat(p.amount) || 0,
+      how: paymentMethodText(p) || "Not recorded",
+    })
+  );
+  if (!rows.length) return null;
+  // One checkout payment needs no date or amount; anything received later does.
+  const detailed = rows.length > 1 || rows[0].key !== "checkout";
+  const money = (n) => `LKR ${Math.round(n).toLocaleString()}`;
+  return (
+    <div className={`bg-gray-50 text-gray-800 border border-gray-200 rounded-xl mb-4 w-full ${compact ? "p-3.5 text-xs" : "p-4 text-sm"}`}>
+      <span className={`font-bold block uppercase tracking-wider text-gray-500 mb-1.5 ${compact ? "text-[10px]" : "text-xs"}`}>
+        {detailed ? "Payments Received" : "Paid By"}
+      </span>
+      <div className="space-y-1">
+        {rows.map((r) => (
+          <div key={r.key} className="flex flex-wrap items-baseline gap-x-2">
+            {detailed && <span className="text-gray-500 w-24 shrink-0">{r.when}</span>}
+            {detailed && <span className="font-bold tabular-nums">{money(r.amount)}</span>}
+            <span className="font-semibold">{r.how}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};
+
 // --- Mark Credit as Received Modal Component ---
 const MarkPaidModal = ({ isOpen, sale, onClose, onConfirm, loading }) => {
   const [mode, setMode] = useState("full"); // "full" | "partial"
   const [partialAmount, setPartialAmount] = useState("");
+  const [payment, setPayment] = useState(emptyPayment);
+  const [paymentProblem, setPaymentProblem] = useState("");
 
   useEffect(() => {
     if (isOpen) {
       setMode("full");
       setPartialAmount("");
+      setPayment(emptyPayment());
+      setPaymentProblem("");
     }
   }, [isOpen]);
 
@@ -340,12 +387,20 @@ const MarkPaidModal = ({ isOpen, sale, onClose, onConfirm, loading }) => {
   const canConfirm = mode === "full" || isPartialValid;
 
   const handleConfirmClick = () => {
-    onConfirm(mode === "partial" ? parsedPartial : undefined);
+    const problem = paymentError(payment);
+    if (problem) return setPaymentProblem(problem);
+    onConfirm(mode === "partial" ? parsedPartial : undefined, paymentPayload(payment));
   };
 
   return (
-    <div className="fixed inset-0 z-[10000] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm animate-fade-in">
-      <div className="bg-white rounded-2xl shadow-xl w-full max-w-md overflow-hidden animate-scale-in">
+    <div
+      className="fixed inset-0 z-[10000] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm animate-fade-in"
+      onKeyDown={(e) => {
+        if (e.key === "Escape") return onClose();
+        pickMethodByKey(e, (next) => { setPayment(next); setPaymentProblem(""); }, payment);
+      }}
+    >
+      <div className="bg-white rounded-2xl shadow-xl w-full max-w-md max-h-[92vh] overflow-y-auto animate-scale-in">
         <div className="bg-green-700 p-4 text-white flex justify-between items-center">
           <div className="flex items-center gap-2">
             <Wallet size={20} />
@@ -411,6 +466,19 @@ const MarkPaidModal = ({ isOpen, sale, onClose, onConfirm, loading }) => {
             </div>
           )}
 
+          <div className="pt-1">
+            <p className="text-xs font-bold uppercase tracking-wider text-gray-500 mb-2">Paid by</p>
+            <PaymentMethodPicker
+              value={payment}
+              accent="green"
+              onChange={(next) => {
+                setPayment(next);
+                setPaymentProblem("");
+              }}
+            />
+            {paymentProblem && <p className="text-sm font-semibold text-red-600 mt-2">{paymentProblem}</p>}
+          </div>
+
           <div className="flex gap-3 pt-2">
             <button onClick={onClose} className="flex-1 py-2.5 border border-gray-300 rounded-xl font-bold text-gray-600 hover:bg-gray-50 transition">Cancel</button>
             <button
@@ -427,8 +495,74 @@ const MarkPaidModal = ({ isOpen, sale, onClose, onConfirm, loading }) => {
   );
 };
 
+// --- Customer name that opens the customer's page on a long press ---
+// A tap still does whatever the row does (expand it); holding for half a
+// second opens Customers filtered to this customer instead. The page has no
+// per-customer route, so it's seeded with their phone (or name), the same
+// way the POS "View Customer Details" link does it.
+const LONG_PRESS_MS = 500;
+const CustomerNameLink = ({ sale, onOpen, children, className = "" }) => {
+  const timer = useRef(null);
+  const fired = useRef(false);
+  const start = useRef(null);
+  const linked = Boolean(sale.customer);
+
+  const cancel = () => {
+    clearTimeout(timer.current);
+    timer.current = null;
+  };
+  const onPointerDown = (e) => {
+    if (!linked || (e.pointerType === "mouse" && e.button !== 0)) return;
+    fired.current = false;
+    start.current = { x: e.clientX, y: e.clientY };
+    timer.current = setTimeout(() => {
+      fired.current = true;
+      if (navigator.vibrate) navigator.vibrate(15);
+      onOpen(sale);
+    }, LONG_PRESS_MS);
+  };
+  // Scrolling the list on a phone moves the finger — that's not a press.
+  const onPointerMove = (e) => {
+    if (!timer.current || !start.current) return;
+    if (Math.abs(e.clientX - start.current.x) > 10 || Math.abs(e.clientY - start.current.y) > 10) cancel();
+  };
+
+  return (
+    <span
+      className={`${className} ${linked ? "select-none cursor-pointer" : ""}`}
+      title={linked ? "Long-press to open this customer" : undefined}
+      onPointerDown={onPointerDown}
+      onPointerUp={cancel}
+      onPointerLeave={cancel}
+      onPointerCancel={cancel}
+      onPointerMove={onPointerMove}
+      // The long press already acted: swallow the click so the row doesn't expand too.
+      onClickCapture={(e) => {
+        if (fired.current) {
+          e.stopPropagation();
+          e.preventDefault();
+          fired.current = false;
+        }
+      }}
+      // No browser "copy / look up" menu on a held finger.
+      onContextMenu={(e) => linked && e.preventDefault()}
+    >
+      {children}
+    </span>
+  );
+};
+
 const SalesHistoryPage = () => {
   const navigate = useNavigate();
+  const openCustomer = (sale) =>
+    navigate("/customers", {
+      state: {
+        search: (sale.customer_phone || sale.customer_name || "").trim(),
+        // Lets the breadcrumbs read Home › Sales › Customers › <name>.
+        from: { label: "Sales", path: "/sales-history" },
+        crumb: sale.customer_name,
+      },
+    });
   // Billing method (Home → Options): "Receipt" or "Invoice".
   const { documentLabel } = useSettings();
   const [sales, setSales] = useState([]);
@@ -609,10 +743,10 @@ const SalesHistoryPage = () => {
     setSaleToMarkPaid(sale);
   };
 
-  const handleConfirmMarkPaid = async (amount) => {
+  const handleConfirmMarkPaid = async (amount, payment) => {
     setMarkPaidLoading(true);
     try {
-      const result = await markSaleAsPaid(saleToMarkPaid.id, amount);
+      const result = await markSaleAsPaid(saleToMarkPaid.id, amount, payment);
       setSales(sales.map(s => s.id === result.id ? result : s));
       setSaleToMarkPaid(null);
       const stillDue = parseFloat(result.total_amount) - parseFloat(result.amount_paid || 0);
@@ -643,6 +777,7 @@ const SalesHistoryPage = () => {
       !searchTerm.trim() ||
       sale.customer_name.toLowerCase().includes(searchLower) ||
       (sale.vehicle_number && sale.vehicle_number.toLowerCase().includes(searchLower)) ||
+      (sale.cheque_number && sale.cheque_number.toLowerCase().includes(searchLower)) ||
       sale.id.includes(searchTerm.trim()) ||
       sale.items.some((item) => {
         const pName = (item.part_name || "").toLowerCase();
@@ -688,6 +823,11 @@ const SalesHistoryPage = () => {
   // Long histories are shown a page at a time; any filter change starts over.
   const shownSales = filteredSales.slice(0, shownCount);
   const rangeTotal = rangeSales.reduce((n, x) => n + (parseFloat(x.total_amount) || 0), 0);
+  // Credit Only view: what those sales came to, what's been paid against them
+  // (part payments), and what's still owed — for the same date range.
+  const rangePaid = rangeSales.reduce((n, x) => n + (parseFloat(x.amount_paid) || 0), 0);
+  const rangeDue = rangeTotal - rangePaid;
+  const rangePartialCount = rangeSales.filter((x) => (parseFloat(x.amount_paid) || 0) > 0).length;
   useEffect(() => {
     setShownCount(PAGE_SIZE);
   }, [searchTerm, paymentFilter, dateFrom, dateTo]);
@@ -791,10 +931,22 @@ const SalesHistoryPage = () => {
           <input
             type="text"
             placeholder="Search customer, vehicle, invoice, part..."
-            className="w-full pl-10 p-3 border border-gray-300 rounded-lg shadow-sm focus:ring-2 focus:ring-red-500 outline-none text-[16px] md:text-sm"
+            className="w-full pl-10 pr-11 p-3 border border-gray-300 rounded-lg shadow-sm focus:ring-2 focus:ring-red-500 outline-none text-[16px] md:text-sm"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
+            onKeyDown={(e) => e.key === "Escape" && setSearchTerm("")}
           />
+          {searchTerm && (
+            <button
+              type="button"
+              onClick={() => setSearchTerm("")}
+              title="Clear search (Esc)"
+              aria-label="Clear search"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-gray-400 hover:text-gray-700 hover:bg-gray-100 rounded-full transition-colors"
+            >
+              <X size={16} />
+            </button>
+          )}
         </div>
 
         {/* Payment Status Filter — always available (not tied to whether
@@ -891,6 +1043,35 @@ const SalesHistoryPage = () => {
         </div>
       </div>
 
+      {/* Credit Only: total / received / still due for the sales listed */}
+      {paymentFilter === "CREDIT" && rangeSales.length > 0 && (
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4 md:mb-6">
+          <div className="bg-white border border-gray-200 rounded-xl p-4">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-gray-500">Total of credit sales</p>
+            <p className="text-xl font-extrabold text-gray-900 mt-1">{formatLKR(rangeTotal)}</p>
+            <p className="text-xs text-gray-500 mt-0.5">
+              {rangeSales.length} sale{rangeSales.length === 1 ? "" : "s"}
+            </p>
+          </div>
+          <div className="bg-blue-50 border border-blue-200 rounded-xl p-4">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-blue-700">Received so far</p>
+            <p className="text-xl font-extrabold text-blue-800 mt-1">{formatLKR(rangePaid)}</p>
+            <p className="text-xs text-blue-600 mt-0.5">
+              {rangePartialCount
+                ? `Part payments on ${rangePartialCount} sale${rangePartialCount === 1 ? "" : "s"}`
+                : "No part payments yet"}
+            </p>
+          </div>
+          <div className="bg-amber-50 border border-amber-200 rounded-xl p-4">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-amber-700">Remaining to be paid</p>
+            <p className="text-xl font-extrabold text-amber-900 mt-1">{formatLKR(rangeDue)}</p>
+            <p className="text-xs text-amber-600 mt-0.5">
+              {rangeTotal > 0 ? `${Math.round((rangePaid / rangeTotal) * 100)}% collected` : ""}
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* --- CONTENT --- */}
       {loading ? (
         <div className="text-center py-20 text-gray-500">
@@ -927,7 +1108,9 @@ const SalesHistoryPage = () => {
                       </span>
                     </div>
                     <h3 className="font-bold text-gray-800 text-lg truncate">
-                      {sale.customer_name}
+                      <CustomerNameLink sale={sale} onOpen={openCustomer}>
+                        {sale.customer_name}
+                      </CustomerNameLink>
                     </h3>
                     <div className="flex justify-between items-center mt-2">
                        <div className="flex flex-col gap-1">
@@ -1045,6 +1228,8 @@ const SalesHistoryPage = () => {
                         <p className="italic font-medium">"{sale.cancel_reason || "Not specified"}"</p>
                       </div>
                     )}
+
+                    <SalePaymentsBox sale={sale} compact />
 
                     {sale.payment_status === 'PARTIAL' && (
                       <div className="bg-blue-50 text-blue-800 border border-blue-100 rounded-xl p-3.5 mb-4 text-xs flex justify-between">
@@ -1190,7 +1375,9 @@ const SalesHistoryPage = () => {
                       <td className="p-4 font-bold text-gray-800">
                         <div className="flex items-center gap-2">
                           <User size={14} className="text-blue-500" />
-                          {sale.customer_name}
+                          <CustomerNameLink sale={sale} onOpen={openCustomer}>
+                            {sale.customer_name}
+                          </CustomerNameLink>
                         </div>
                       </td>
                       <td className="p-4 text-sm text-gray-600">
@@ -1330,6 +1517,7 @@ const SalesHistoryPage = () => {
                                  <p className="italic font-medium">"{sale.cancel_reason || "Not specified"}"</p>
                                </div>
                              )}
+                             <SalePaymentsBox sale={sale} />
                              {sale.payment_status === 'PARTIAL' && (
                                <div className="bg-blue-50 text-blue-800 border border-blue-100 rounded-xl p-4 mb-4 text-sm w-full flex justify-between">
                                  <span>

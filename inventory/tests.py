@@ -13,7 +13,7 @@ from rest_framework.test import APIClient
 from rest_framework import status
 from django.urls import reverse
 from django.utils import timezone
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 from .text import title_case_name
 from .models import InterchangeGroup, Part, Vehicle, Supplier, Sale, SaleItem, ActiveCart, Employee, Attendance, Payroll, Holiday, RestockRecord, Customer, CustomerVehicle, Estimate, RepairService, VehicleInspection, inspection_overall_rating, PurchaseOrder, Quotation
@@ -917,6 +917,80 @@ class SalePaymentAPITest(TestCase):
         self.assertEqual(sale.payment_status, "PAID")
         self.assertEqual(sale.amount_paid, sale.total_amount)
 
+    def test_payment_method_cash_and_card(self):
+        response = self.client.post(
+            reverse('create_sale'),
+            self._sale_payload(payment_status="PAID", payment_method="card", payment_reference="AUTH 4411"),
+            format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.data['payment_method'], "CARD")
+        self.assertEqual(response.data['payment_reference'], "AUTH 4411")
+        self.assertEqual(response.data['cheque_number'], "")
+
+    def test_payment_method_cheque_details_saved(self):
+        response = self.client.post(
+            reverse('create_sale'),
+            self._sale_payload(
+                payment_status="PAID", payment_method="CHEQUE",
+                cheque_number="004512", cheque_bank="BOC Kandy", cheque_date="2026-12-30",
+            ),
+            format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        sale = Sale.objects.get(pk=response.data['id'])
+        self.assertEqual((sale.payment_method, sale.cheque_number, sale.cheque_bank), ("CHEQUE", "004512", "BOC Kandy"))
+        self.assertEqual(str(sale.cheque_date), "2026-12-30")
+
+    def test_cheque_without_number_rejected(self):
+        response = self.client.post(
+            reverse('create_sale'),
+            self._sale_payload(payment_status="PAID", payment_method="CHEQUE", cheque_bank="BOC"),
+            format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(Sale.objects.count(), 0)
+        self.part.refresh_from_db()
+        self.assertEqual(self.part.stock_qty, 10)
+
+    def test_unknown_payment_method_rejected(self):
+        response = self.client.post(
+            reverse('create_sale'), self._sale_payload(payment_method="BITCOIN"), format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_settlements_record_each_payment_method(self):
+        from inventory.models import SalePayment
+        sale_id = self.client.post(
+            reverse('create_sale'), self._sale_payload(payment_status="CREDIT"), format='json'
+        ).data['id']
+        url = reverse('mark_sale_paid', kwargs={'pk': sale_id})
+        r1 = self.client.post(url, {"amount": "500", "payment_method": "BANK_TRANSFER", "payment_reference": "TRF-9"}, format='json')
+        self.assertEqual(r1.status_code, status.HTTP_200_OK)
+        self.assertEqual(r1.data['payment_status'], "PARTIAL")
+        r2 = self.client.post(url, {"payment_method": "CHEQUE", "cheque_number": "778", "cheque_bank": "HNB"}, format='json')
+        self.assertEqual(r2.data['payment_status'], "PAID")
+        self.assertEqual([(p['payment_method'], p['amount']) for p in r2.data['payments']],
+                         [("BANK_TRANSFER", "500.00"), ("CHEQUE", "1500.00")])
+        self.assertEqual(SalePayment.objects.get(payment_method="CHEQUE").cheque_number, "778")
+
+    def test_settlement_cheque_without_number_rejected(self):
+        sale_id = self.client.post(
+            reverse('create_sale'), self._sale_payload(payment_status="CREDIT"), format='json'
+        ).data['id']
+        r = self.client.post(reverse('mark_sale_paid', kwargs={'pk': sale_id}), {"payment_method": "CHEQUE"}, format='json')
+        self.assertEqual(r.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(Sale.objects.get(pk=sale_id).payment_status, "CREDIT")
+
+    def test_full_credit_sale_records_no_method(self):
+        response = self.client.post(
+            reverse('create_sale'),
+            self._sale_payload(payment_status="CREDIT", payment_method="CASH"),
+            format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.data['payment_method'], "")
+
     def test_full_credit_sale(self):
         response = self.client.post(
             reverse('create_sale'),
@@ -1719,6 +1793,61 @@ class EstimateAPITest(TestCase):
     def test_defaults_to_insurance_addressee(self):
         response = self.client.post(self.create_url, self._payload(), format='json')
         self.assertEqual(response.data['addressed_to'], 'INSURANCE')
+
+    # --- Supplementary estimates ---------------------------------------------
+    def _create(self, **overrides):
+        response = self.client.post(self.create_url, self._payload(**overrides), format='json')
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
+        return response.data
+
+    def test_supplementary_is_numbered_after_its_parent(self):
+        parent = self._create()
+        first = self._create(parent=parent['id'])
+        second = self._create(parent=parent['id'])
+        self.assertEqual(first['estimate_number'], "EST-0001-S1")
+        self.assertEqual(second['estimate_number'], "EST-0001-S2")
+        self.assertTrue(first['is_supplementary'])
+        self.assertEqual(first['parent_number'], "EST-0001")
+        # Main estimates keep their own sequence.
+        self.assertEqual(self._create()['estimate_number'], "EST-0002")
+        # The parent lists its supplementaries, in order.
+        detail = self.client.get(reverse('get_estimate', args=[parent['id']])).data
+        self.assertEqual([s['estimate_number'] for s in detail['supplementaries']], ["EST-0001-S1", "EST-0001-S2"])
+
+    def test_supplementary_falls_back_to_the_parents_vehicle(self):
+        parent = self._create()
+        child = self._create(parent=parent['id'], vehicle_number="")
+        self.assertEqual(child['vehicle_number'], "DEA-0778")
+        self.assertEqual(child['vehicle'], parent['vehicle'])
+
+    def test_no_supplementary_of_a_supplementary(self):
+        parent = self._create()
+        child = self._create(parent=parent['id'])
+        response = self.client.post(self.create_url, self._payload(parent=child['id']), format='json')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_parent_with_supplementaries_cannot_be_deleted(self):
+        parent = self._create()
+        child = self._create(parent=parent['id'])
+        response = self.client.delete(reverse('delete_estimate', args=[parent['id']]))
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("EST-0001-S1", response.data['error'])
+        self.assertEqual(self.client.delete(reverse('delete_estimate', args=[child['id']])).status_code, 204)
+        self.assertEqual(self.client.delete(reverse('delete_estimate', args=[parent['id']])).status_code, 204)
+
+    def test_update_cannot_change_the_parent(self):
+        parent = self._create()
+        other = self._create()
+        child = self._create(parent=parent['id'])
+        self.client.patch(reverse('update_estimate', args=[child['id']]), {"parent": other['id']}, format='json')
+        self.assertEqual(str(Estimate.objects.get(pk=child['id']).parent_id), parent['id'])
+
+    def test_search_by_parent_number_finds_supplementaries(self):
+        parent = self._create()
+        child = self._create(parent=parent['id'])
+        self._create()
+        found = {e['id'] for e in self.client.get(self.list_url, {"search": "EST-0001"}).data}
+        self.assertEqual(found, {parent['id'], child['id']})
 
     def test_customer_addressee_round_trips_and_is_searchable(self):
         response = self.client.post(self.create_url, self._payload(
@@ -4243,25 +4372,81 @@ class SupplierInvoiceChequeAPITest(TestCase):
 
     def test_past_cheques_auto_clear(self):
         today = timezone.localdate()
-        past = self._cheque("C1", 100, [], cheque_date=(today - timedelta(days=1)).isoformat())
+        # A week back has reached its clearing day whatever weekday today is.
+        past = self._cheque("C1", 100, [], cheque_date=(today - timedelta(days=7)).isoformat())
         due_today = self._cheque("C2", 100, [], cheque_date=today.isoformat())
         future = self._cheque("C3", 100, [], cheque_date=(today + timedelta(days=3)).isoformat())
         self.assertEqual(self._list_status(past)["status"], "CLEARED")
         self.assertEqual(self._list_status(due_today)["status"], "PENDING")
         self.assertEqual(self._list_status(future)["status"], "PENDING")
 
+    def test_clearing_day_is_the_next_banking_day(self):
+        from inventory.models import cheque_clearing_date
+        d = lambda day: date(2026, 12, day)   # Mon 21 ... Sun 27 Dec 2026
+        self.assertEqual(cheque_clearing_date(d(21)), d(22))   # Mon -> Tue
+        self.assertEqual(cheque_clearing_date(d(24)), d(25))   # Thu -> Fri
+        for weekend_ish in (25, 26, 27):                         # Fri / Sat / Sun -> Mon
+            self.assertEqual(cheque_clearing_date(d(weekend_ish)), d(28))
+        # A bank holiday on Monday pushes it to Tuesday.
+        self.assertEqual(cheque_clearing_date(d(25), {d(28)}), d(29))
+
+    def test_auto_clear_waits_for_the_clearing_day(self):
+        from inventory.models import SupplierCheque
+        friday = self._cheque("C1", 100, [], cheque_date="2026-12-25")
+        thursday = self._cheque("C2", 100, [], cheque_date="2026-12-24")
+        SupplierCheque.objects.filter(pk__in=[friday["id"], thursday["id"]]).update(status="PENDING")
+        status_of = lambda c: SupplierCheque.objects.get(pk=c["id"]).status
+        SupplierCheque.auto_clear(date(2026, 12, 25))           # Friday
+        self.assertEqual((status_of(thursday), status_of(friday)), ("CLEARED", "PENDING"))
+        SupplierCheque.auto_clear(date(2026, 12, 27))           # Sunday: still waiting
+        self.assertEqual(status_of(friday), "PENDING")
+        SupplierCheque.auto_clear(date(2026, 12, 28))           # Monday: cleared
+        self.assertEqual(status_of(friday), "CLEARED")
+
+    def test_poya_and_public_holidays_delay_clearing_but_shop_closed_does_not(self):
+        Holiday.objects.create(date=date(2026, 12, 28), holiday_type='POYA')
+        Holiday.objects.create(date=date(2026, 12, 29), holiday_type='SHOP_CLOSED')
+        cheque = self._cheque("C1", 100, [], cheque_date="2026-12-25")
+        row = next(r for r in self.client.get(reverse('get_supplier_cheques')).data if r["id"] == cheque["id"])
+        self.assertEqual(str(row["clearing_date"]), "2026-12-29")
+
     def test_marked_not_cleared_stays_pending(self):
         today = timezone.localdate()
-        cheque = self._cheque("C1", 100, [], cheque_date=(today - timedelta(days=2)).isoformat())
+        cheque = self._cheque("C1", 100, [], cheque_date=(today - timedelta(days=7)).isoformat())
         self.assertEqual(self._list_status(cheque)["status"], "CLEARED")
         response = self.client.post(reverse('set_supplier_cheque_status', args=[cheque["id"]]), {"status": "PENDING"}, format='json')
         self.assertTrue(response.data["hold_pending"])
         row = self._list_status(cheque)
         self.assertEqual((row["status"], row["hold_pending"]), ("PENDING", True))
         # Moving it to a new date drops the hold; it clears again once that date passes.
-        new_date = (today - timedelta(days=1)).isoformat()
+        new_date = (today - timedelta(days=8)).isoformat()
         self.client.put(reverse('update_supplier_cheque', args=[cheque["id"]]), {"cheque_date": new_date}, format='json')
         self.assertEqual(self._list_status(cheque)["status"], "CLEARED")
+
+    def test_not_cleared_with_a_retry_date_clears_on_that_day(self):
+        from inventory.models import SupplierCheque
+        today = timezone.localdate()
+        cheque = self._cheque("C1", 100, [], cheque_date=(today - timedelta(days=7)).isoformat())
+        url = reverse('set_supplier_cheque_status', args=[cheque["id"]])
+        past = self.client.post(url, {"status": "PENDING", "retry_clear_date": (today - timedelta(days=1)).isoformat()}, format='json')
+        self.assertEqual(past.status_code, 400)
+        retry = today + timedelta(days=2)
+        row = self.client.post(url, {"status": "PENDING", "retry_clear_date": retry.isoformat()}, format='json').data
+        self.assertEqual((row["status"], row["hold_pending"], str(row["retry_clear_date"])), ("PENDING", True, retry.isoformat()))
+        SupplierCheque.auto_clear(today + timedelta(days=1))
+        self.assertEqual(SupplierCheque.objects.get(pk=cheque["id"]).status, "PENDING")
+        SupplierCheque.auto_clear(retry)
+        obj = SupplierCheque.objects.get(pk=cheque["id"])
+        self.assertEqual((obj.status, obj.hold_pending, obj.retry_clear_date), ("CLEARED", False, None))
+
+    def test_not_cleared_without_a_date_waits_for_a_manual_clear(self):
+        from inventory.models import SupplierCheque
+        today = timezone.localdate()
+        cheque = self._cheque("C1", 100, [], cheque_date=(today - timedelta(days=7)).isoformat())
+        self.client.post(reverse('set_supplier_cheque_status', args=[cheque["id"]]), {"status": "PENDING"}, format='json')
+        SupplierCheque.auto_clear(today + timedelta(days=60))
+        obj = SupplierCheque.objects.get(pk=cheque["id"])
+        self.assertEqual((obj.status, obj.retry_clear_date), ("PENDING", None))
 
     def test_supplier_cheque_without_invoice(self):
         cheque = self._cheque("C1", 5000, [])
@@ -5020,3 +5205,92 @@ class QuotationAPITest(TestCase):
         self.assertTrue(any('in stock' in w for w in res.data['warnings']))
         self.assertTrue(any('overall discount' in w for w in res.data['warnings']))
         self.assertEqual(Quotation.objects.get().status, 'CONVERTED')
+
+
+@override_settings(
+    # Same as InspectionMultipartSaveTest: never upload to the live Cloudinary account.
+    MEDIA_ROOT=tempfile.mkdtemp(),
+    STORAGES={
+        "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+        "staticfiles": {"BACKEND": "django.core.files.storage.StaticFilesStorage"},
+    },
+)
+class AuthorisedSignatureTest(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.user = User.objects.create_user(username="sig", password="password")
+        self.client.force_authenticate(user=self.user)
+        self.url = reverse('authorised_signature')
+
+    def _png(self, name="sig.png"):
+        return SimpleUploadedFile(name, TINY_PNG, content_type='image/png')
+
+    def test_starts_empty(self):
+        self.assertIsNone(self.client.get(self.url).data['url'])
+
+    def test_upload_replace_and_remove(self):
+        first = self.client.post(self.url, {"signature": self._png()}, format='multipart')
+        self.assertEqual(first.status_code, 200, first.data)
+        self.assertIn('/signatures/', first.data['url'])
+        second = self.client.post(self.url, {"signature": self._png("new.png")}, format='multipart')
+        self.assertIn('new', second.data['url'])
+        self.assertEqual(self.client.get(self.url).data['url'], second.data['url'])
+        self.assertIsNone(self.client.delete(self.url).data['url'])
+        self.assertIsNone(self.client.get(self.url).data['url'])
+
+    def test_can_be_switched_off_and_on(self):
+        self.assertTrue(self.client.get(self.url).data['enabled'])
+        off = self.client.patch(self.url, {"enabled": False}, format='json')
+        self.assertEqual(off.status_code, 200)
+        self.assertFalse(self.client.get(self.url).data['enabled'])
+        self.assertTrue(self.client.patch(self.url, {"enabled": True}, format='json').data['enabled'])
+        self.assertEqual(self.client.patch(self.url, {"enabled": "yes"}, format='json').status_code, 400)
+
+    def test_rejects_non_images_and_missing_file(self):
+        text = SimpleUploadedFile("sig.txt", b"hello", content_type='text/plain')
+        self.assertEqual(self.client.post(self.url, {"signature": text}, format='multipart').status_code, 400)
+        self.assertEqual(self.client.post(self.url, {}, format='multipart').status_code, 400)
+
+
+@override_settings(
+    # Never upload to the live Cloudinary account.
+    MEDIA_ROOT=tempfile.mkdtemp(),
+    STORAGES={
+        "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+        "staticfiles": {"BACKEND": "django.core.files.storage.StaticFilesStorage"},
+    },
+)
+class BulkPartImageTest(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.user = User.objects.create_user(username="img", password="password")
+        self.client.force_authenticate(user=self.user)
+        self.url = reverse('bulk_set_part_image')
+        self.a = Part.objects.create(name="Pad A", part_number="PA-1", buy_price=1, sell_price=2, stock_qty=1)
+        self.b = Part.objects.create(name="Pad B", part_number="PB-1", buy_price=1, sell_price=2, stock_qty=1)
+        self.c = Part.objects.create(name="Pad C", part_number="PC-1", buy_price=1, sell_price=2, stock_qty=1)
+
+    def _png(self):
+        return SimpleUploadedFile("pad.png", TINY_PNG, content_type='image/png')
+
+    def test_same_image_to_several_parts_each_own_copy(self):
+        res = self.client.post(self.url, {"image": self._png(), "part_ids": [str(self.a.id), str(self.b.id)]}, format='multipart')
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(res.data['updated']), 2)
+        self.a.refresh_from_db(); self.b.refresh_from_db(); self.c.refresh_from_db()
+        self.assertTrue(self.a.image and self.b.image)
+        self.assertFalse(self.c.image)
+        self.assertNotEqual(self.a.image.name, self.b.image.name)
+        # Replacing one part's picture must not blank the other.
+        self.a.image.delete(save=True)
+        self.b.refresh_from_db()
+        self.assertTrue(self.b.image.storage.exists(self.b.image.name))
+
+    def test_comma_separated_ids(self):
+        res = self.client.post(self.url, {"image": self._png(), "part_ids": f"{self.a.id},{self.c.id}"}, format='multipart')
+        self.assertEqual(len(res.data['updated']), 2)
+
+    def test_rejects_non_image_and_missing_selection(self):
+        bad = SimpleUploadedFile("x.txt", b"hello", content_type='text/plain')
+        self.assertEqual(self.client.post(self.url, {"image": bad, "part_ids": [str(self.a.id)]}, format='multipart').status_code, 400)
+        self.assertEqual(self.client.post(self.url, {"image": self._png()}, format='multipart').status_code, 400)

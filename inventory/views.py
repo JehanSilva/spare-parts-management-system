@@ -12,7 +12,8 @@ from datetime import date, datetime, timedelta
 from django.db.models.functions import TruncDate, Coalesce, Replace, Upper
 from rest_framework import status
 from django.db.models import Sum, F, Value, DecimalField, Count, Min, Max
-from .models import InterchangeGroup, Part, Supplier, Sale, SaleItem, ActiveCart, Employee, Attendance, Payroll, Holiday, RestockRecord, Customer, CustomerVehicle, Estimate, RepairService, VehicleInspection, INSPECTION_NUMBER_START, Quotation, QuotationItem, PurchaseOrder, PurchaseOrderItem, SupplierInvoice, SupplierCheque, ChequeAllocation, ChequeBank, ChequeBook
+from django.core.files.base import ContentFile
+from .models import InterchangeGroup, Part, Supplier, Sale, SaleItem, SalePayment, ActiveCart, Employee, Attendance, Payroll, Holiday, RestockRecord, Customer, CustomerVehicle, Estimate, RepairService, VehicleInspection, INSPECTION_NUMBER_START, Quotation, QuotationItem, PurchaseOrder, PurchaseOrderItem, SupplierInvoice, SupplierCheque, ChequeAllocation, ChequeBank, ChequeBook, ShopSettings
 from .serializers import PartSerializer, SupplierSerializer, SaleSerializer, PartMinimalSerializer, ActiveCartSerializer, EmployeeSerializer, AttendanceSerializer, PayrollSerializer, HolidaySerializer, RestockEntrySerializer, RestockRecordSerializer, CustomerSerializer, CustomerVehicleSerializer, EstimateSerializer, RepairServiceSerializer, VehicleInspectionSerializer, QuotationSerializer, build_vehicle_registry_context, PurchaseOrderSerializer, SupplierInvoiceSerializer, SupplierChequeSerializer, ChequeBankSerializer, ChequeBookSerializer, invoice_payment_info
 from decimal import Decimal, InvalidOperation
 from .models import Vehicle, normalize_repair_description
@@ -847,6 +848,60 @@ def update_part(request, pk):
         return Response(serializer.data)
     return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
+PART_IMAGE_TYPES = {'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif'}
+PART_IMAGE_MAX_BYTES = 10 * 1024 * 1024
+BULK_IMAGE_MAX_PARTS = 200
+
+
+@api_view(['POST'])
+def bulk_set_part_image(request):
+    """
+    POST /parts/bulk-image/ (multipart): "image" + "part_ids" (repeated, or
+    one comma-separated value). Gives every listed part the same picture.
+
+    Each part gets its own copy of the file rather than all pointing at one:
+    django_cleanup deletes a part's old file when its image is replaced or the
+    part is deleted, which would blank every other part sharing it.
+    """
+    upload = request.FILES.get('image')
+    if not upload:
+        return Response({"error": "Choose an image to upload."}, status=status.HTTP_400_BAD_REQUEST)
+    ext = PART_IMAGE_TYPES.get(upload.content_type)
+    if not ext:
+        return Response({"error": "Use a PNG, JPEG, WebP or GIF image."}, status=status.HTTP_400_BAD_REQUEST)
+    if upload.size > PART_IMAGE_MAX_BYTES:
+        return Response({"error": "The image must be 10 MB or smaller."}, status=status.HTTP_400_BAD_REQUEST)
+
+    raw_ids = request.data.getlist('part_ids') if hasattr(request.data, 'getlist') else request.data.get('part_ids', [])
+    if isinstance(raw_ids, str):
+        raw_ids = [raw_ids]
+    ids = {i.strip() for chunk in raw_ids for i in str(chunk).split(',') if i.strip()}
+    if not ids:
+        return Response({"error": "Select at least one part."}, status=status.HTTP_400_BAD_REQUEST)
+    if len(ids) > BULK_IMAGE_MAX_PARTS:
+        return Response({"error": f"Select at most {BULK_IMAGE_MAX_PARTS} parts at a time."}, status=status.HTTP_400_BAD_REQUEST)
+    try:
+        parts = list(Part.objects.filter(pk__in=ids))
+    except (ValueError, DjangoValidationError):
+        return Response({"error": "One of the selected parts is not valid."}, status=status.HTTP_400_BAD_REQUEST)
+    if not parts:
+        return Response({"error": "None of the selected parts were found."}, status=status.HTTP_404_NOT_FOUND)
+
+    data = upload.read()
+    updated, failed = [], []
+    for part in parts:
+        try:
+            part.image.save(f"{part.part_number or part.pk}.{ext}", ContentFile(data), save=True)
+            updated.append(part)
+        except Exception:  # a storage hiccup on one part shouldn't lose the rest
+            failed.append(part.name)
+    return Response({
+        "updated": PartSerializer(updated, many=True).data,
+        "failed": failed,
+        "missing": len(ids) - len(parts),
+    })
+
+
 # --- COMPATIBLE (INTERCHANGEABLE) PARTS ---
 def _compatible_payload(part):
     """The part's group id and the other parts in its group."""
@@ -1321,6 +1376,37 @@ def _resolve_sale_datetime(value):
     return parsed, None
 
 
+def _resolve_payment_method(data, money_taken):
+    """
+    Read payment_method and its details from a checkout payload.
+    Returns (fields for Sale, error message or None). The method is optional
+    for API callers that don't send one (left blank = not recorded); the POS
+    always asks for it.
+    """
+    blank = {'payment_method': '', 'payment_reference': '', 'cheque_number': '', 'cheque_bank': '', 'cheque_date': None}
+    method = str(data.get('payment_method') or '').strip().upper()
+    if not money_taken or not method:
+        return blank, None
+    if method not in dict(Sale.PAYMENT_METHOD_CHOICES):
+        return blank, "Unknown payment method."
+    fields = dict(blank, payment_method=method)
+    if method in ('CARD', 'BANK_TRANSFER'):
+        fields['payment_reference'] = str(data.get('payment_reference') or '').strip()[:100]
+    elif method == 'CHEQUE':
+        number = str(data.get('cheque_number') or '').strip()
+        if not number:
+            return blank, "Enter the cheque number."
+        fields['cheque_number'] = number[:30]
+        fields['cheque_bank'] = str(data.get('cheque_bank') or '').strip()[:100]
+        raw_date = data.get('cheque_date')
+        if raw_date:
+            try:
+                fields['cheque_date'] = date.fromisoformat(str(raw_date)[:10])
+            except ValueError:
+                return blank, "The cheque date is not a valid date."
+    return fields, None
+
+
 @api_view(['POST'])
 @transaction.atomic # <--- 1. This Decorator makes the entire function safe
 def create_sale(request):
@@ -1447,6 +1533,12 @@ def create_sale(request):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
+    # 2c. How the money taken now was paid. Nothing taken (full credit) means
+    # nothing to record. A cheque needs at least its number.
+    payment_fields, payment_error = _resolve_payment_method(data, amount_paid > 0)
+    if payment_error:
+        return Response({"error": payment_error}, status=status.HTTP_400_BAD_REQUEST)
+
     # A redone sale keeps the id — and so the invoice number — it had before
     # it was reversed, as long as nothing else has taken it since.
     reuse_id = None
@@ -1471,6 +1563,7 @@ def create_sale(request):
         credit_note=credit_note,
         mileage=mileage,
         notes=notes,
+        **payment_fields,
         **({'created_at': created_at} if created_at else {}),
     )
 
@@ -1548,7 +1641,7 @@ def create_sale(request):
 def get_all_sales(request):
     # Order by creation date descending (newest first). select_related on the
     # customer keeps SaleSerializer.customer_phone from firing a query per sale.
-    sales = list(Sale.objects.select_related('customer').all().order_by('-created_at'))
+    sales = list(Sale.objects.select_related('customer').prefetch_related('payments').all().order_by('-created_at'))
     # Same idea for the vehicle registry, which has no FK to join on.
     serializer = SaleSerializer(sales, many=True, context=build_vehicle_registry_context(sales))
     return Response(serializer.data)
@@ -1702,7 +1795,8 @@ def reverse_sale(request, pk):
 def mark_sale_paid(request, pk):
     """
     Settle a credit (pay-later) or partially-paid sale's outstanding balance.
-    POST body: { "amount": <optional> } — an amount less than the remaining
+    POST body: { "amount": <optional>, "payment_method": ..., cheque/reference
+    details } — each call is kept as a SalePayment. An amount less than the remaining
     balance records a further partial payment (status stays/becomes PARTIAL);
     omitting it (or sending the full remaining balance) settles it in full.
     """
@@ -1728,7 +1822,13 @@ def mark_sale_paid(request, pk):
         if settle_amount > due:
             return Response({"error": f"Amount exceeds the outstanding balance of {due}."}, status=status.HTTP_400_BAD_REQUEST)
 
+    # How this payment was made; the Sales History asks for it.
+    payment_fields, payment_error = _resolve_payment_method(request.data, True)
+    if payment_error:
+        return Response({"error": payment_error}, status=status.HTTP_400_BAD_REQUEST)
+
     new_paid = already_paid + settle_amount
+    SalePayment.objects.create(sale=sale, amount=settle_amount, **payment_fields)
     if new_paid >= total:
         sale.amount_paid = total
         sale.payment_status = 'PAID'
@@ -2101,14 +2201,29 @@ def _next_estimate_number():
     return f"EST-{highest + 1:04d}"
 
 
+def _next_supplementary_number(parent):
+    """EST-0002-S1, EST-0002-S2, ... — one past the parent's highest S-number."""
+    highest = 0
+    prefix = f"{parent.estimate_number}-S"
+    for number in parent.supplementaries.values_list('estimate_number', flat=True):
+        digits = number[len(prefix):] if number.startswith(prefix) else ''
+        if digits.isdigit():
+            highest = max(highest, int(digits))
+    return f"{prefix}{highest + 1}"
+
+
+ESTIMATE_RELATED = ('vehicle__customer', 'parent')
+
+
 @api_view(['GET'])
 def get_estimates(request):
     """List saved estimates, optionally searching by reference, plate or insurer."""
     search = request.query_params.get('search', '').strip()
-    qs = Estimate.objects.select_related('vehicle__customer')
+    qs = Estimate.objects.select_related(*ESTIMATE_RELATED).prefetch_related('supplementaries')
     if search:
         qs = qs.filter(
             Q(estimate_number__icontains=search) |
+            Q(parent__estimate_number__icontains=search) |
             Q(vehicle_number__icontains=search) |
             Q(insurance_company__icontains=search) |
             Q(client_name__icontains=search) |
@@ -2120,7 +2235,9 @@ def get_estimates(request):
 @api_view(['GET'])
 def get_estimate(request, pk):
     """A single estimate, for loading it back into the builder."""
-    estimate = get_object_or_404(Estimate.objects.select_related('vehicle__customer'), pk=pk)
+    estimate = get_object_or_404(
+        Estimate.objects.select_related(*ESTIMATE_RELATED).prefetch_related('supplementaries'), pk=pk
+    )
     return Response(EstimateSerializer(estimate).data)
 
 
@@ -2135,14 +2252,30 @@ def create_estimate(request):
     if not serializer.is_valid():
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
+    # A supplementary estimate hangs off a main estimate and is numbered after it.
+    parent = serializer.validated_data.get('parent')
+    if parent is not None:
+        parent = Estimate.objects.select_for_update().get(pk=parent.pk)
+        if parent.parent_id is not None:
+            return Response(
+                {"error": "A supplementary estimate can only be created under a main estimate."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        number = _next_supplementary_number(parent)
+    else:
+        number = _next_estimate_number()
+
     vehicle, plate = _resolve_estimate_vehicle(
         serializer.validated_data.get('vehicle_number'),
         serializer.validated_data.get('make_model'),
     )
+    if parent is not None and not plate:
+        vehicle, plate = parent.vehicle, parent.vehicle_number
     estimate = serializer.save(
         vehicle=vehicle,
         vehicle_number=plate,
-        estimate_number=_next_estimate_number(),
+        estimate_number=number,
+        parent=parent,
     )
     return Response(EstimateSerializer(estimate).data, status=status.HTTP_201_CREATED)
 
@@ -2155,6 +2288,8 @@ def update_estimate(request, pk):
     serializer = EstimateSerializer(estimate, data=request.data, partial=True)
     if not serializer.is_valid():
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+    # The supplementary link (and the number that came with it) is fixed at creation.
+    serializer.validated_data.pop('parent', None)
 
     extra = {}
     if 'vehicle_number' in serializer.validated_data:
@@ -2171,6 +2306,12 @@ def update_estimate(request, pk):
 @api_view(['DELETE'])
 def delete_estimate(request, pk):
     estimate = get_object_or_404(Estimate, pk=pk)
+    children = list(estimate.supplementaries.values_list('estimate_number', flat=True))
+    if children:
+        return Response(
+            {"error": f"Delete its supplementary estimates ({', '.join(children)}) first."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
     estimate.delete()
     return Response(status=status.HTTP_204_NO_CONTENT)
 
@@ -2184,7 +2325,8 @@ def get_vehicle_estimates(request, pk):
     carry a real FK, so this traverses the relation.
     """
     vehicle = get_object_or_404(CustomerVehicle, pk=pk)
-    return Response(EstimateSerializer(vehicle.estimates.all(), many=True).data)
+    estimates = vehicle.estimates.select_related(*ESTIMATE_RELATED).prefetch_related('supplementaries')
+    return Response(EstimateSerializer(estimates, many=True).data)
 
 
 # --- REPORTING VIEW ---
@@ -4412,6 +4554,7 @@ def _save_cheque(data, cheque=None):
     elif cheque.cheque_date != cheque_date:
         # A new date is a fresh start: it clears on its own once that date passes.
         cheque.hold_pending = False
+        cheque.retry_clear_date = None
     cheque.supplier = supplier
     cheque.payee = '' if supplier else payee
     cheque.cheque_number = cheque_number
@@ -4570,10 +4713,21 @@ def set_supplier_cheque_status(request, pk):
         cheque.status = new_status
         # Set back to pending by hand after its date: it hasn't cleared, so
         # don't let the auto-clear flip it straight back.
+        today = timezone.localdate()
         cheque.hold_pending = (
-            new_status == SupplierCheque.STATUS_PENDING and cheque.cheque_date < timezone.localdate()
+            new_status == SupplierCheque.STATUS_PENDING and cheque.cheque_date < today
         )
-        cheque.save(update_fields=['status', 'hold_pending', 'updated_at'])
+        # Optionally, the day the bank will try it again — auto-cleared then.
+        # Without one it waits until someone clears it by hand.
+        retry = None
+        if cheque.hold_pending and request.data.get('retry_clear_date'):
+            retry = parse_date(str(request.data.get('retry_clear_date')))
+            if retry is None:
+                return Response({"error": "Invalid clearing date."}, status=status.HTTP_400_BAD_REQUEST)
+            if retry < today:
+                return Response({"error": "The new clearing date can't be in the past."}, status=status.HTTP_400_BAD_REQUEST)
+        cheque.retry_clear_date = retry
+        cheque.save(update_fields=['status', 'hold_pending', 'retry_clear_date', 'updated_at'])
     return Response(SupplierChequeSerializer(_cheque_queryset().get(pk=pk)).data)
 
 
@@ -4997,3 +5151,58 @@ def quotation_to_pos(request, pk):
     quotation.converted_at = timezone.now()
     quotation.save(update_fields=['status', 'converted_at', 'updated_at'])
     return Response({"cart": ActiveCartSerializer(cart).data, "warnings": warnings})
+
+
+# --- SHOP SETTINGS: AUTHORISED SIGNATURE ---
+SIGNATURE_MAX_BYTES = 5 * 1024 * 1024
+SIGNATURE_TYPES = ('image/png', 'image/jpeg', 'image/webp')
+
+
+def _signature_payload(request, shop):
+    field = shop.authorised_signature
+    if not field:
+        return {"url": None, "enabled": shop.signature_enabled, "updated_at": shop.updated_at}
+    url = field.url
+    # Cloudinary gives an absolute https URL; local file storage a /media/ path.
+    if url.startswith('/'):
+        url = request.build_absolute_uri(url)
+    return {"url": url, "enabled": shop.signature_enabled, "updated_at": shop.updated_at}
+
+
+@api_view(['GET', 'POST', 'PATCH', 'DELETE'])
+def authorised_signature(request):
+    """
+    GET    /settings/signature/  -> {"url": ..., "enabled": bool, "updated_at": ...} (url null if none)
+    POST   multipart "signature" file -> replace the signature (old file removed)
+    PATCH  {"enabled": bool} -> switch printing it on documents on or off
+    DELETE -> remove it; documents then print a blank line to sign
+    """
+    shop = ShopSettings.load()
+
+    if request.method == 'POST':
+        upload = request.FILES.get('signature')
+        if upload is None:
+            return Response({"error": "Choose an image file to upload."}, status=status.HTTP_400_BAD_REQUEST)
+        if upload.content_type not in SIGNATURE_TYPES:
+            return Response({"error": "The signature must be a PNG, JPG or WEBP image."}, status=status.HTTP_400_BAD_REQUEST)
+        if upload.size > SIGNATURE_MAX_BYTES:
+            return Response({"error": "The image is too large (5 MB max)."}, status=status.HTTP_400_BAD_REQUEST)
+        if shop.authorised_signature:
+            shop.authorised_signature.delete(save=False)
+        shop.authorised_signature = upload
+        shop.save()
+
+    elif request.method == 'PATCH':
+        enabled = request.data.get('enabled')
+        if not isinstance(enabled, bool):
+            return Response({"error": "'enabled' must be true or false."}, status=status.HTTP_400_BAD_REQUEST)
+        shop.signature_enabled = enabled
+        shop.save(update_fields=['signature_enabled', 'updated_at'])
+
+    elif request.method == 'DELETE':
+        if shop.authorised_signature:
+            shop.authorised_signature.delete(save=False)
+        shop.authorised_signature = None
+        shop.save()
+
+    return Response(_signature_payload(request, shop))

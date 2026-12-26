@@ -58,6 +58,13 @@ export const fetchParts = async (params) => {
   const response = await API.get("/parts/", { params });
   return response.data;
 };
+// The same picture on many parts at once; each part gets its own copy.
+export const bulkSetPartImage = async (partIds, file) => {
+  const form = new FormData();
+  form.append("image", file);
+  partIds.forEach((id) => form.append("part_ids", id));
+  return (await API.post("/parts/bulk-image/", form, { headers: { "Content-Type": "multipart/form-data" } })).data;
+};
 export const createPart = async (data) =>
   (await API.post("/parts/add/", data)).data;
 export const bulkUploadParts = async (file, invoiceNumber = "") => {
@@ -143,8 +150,9 @@ export const createSupplierChequesBulk = async (data) =>
   (await API.post("/supplier-cheques/bulk-add/", data)).data;
 export const updateSupplierCheque = async (id, data) =>
   (await API.put(`/supplier-cheques/${id}/update/`, data)).data;
-export const setSupplierChequeStatus = async (id, status) =>
-  (await API.post(`/supplier-cheques/${id}/status/`, { status })).data;
+// extra: { retry_clear_date } when marking a cheque "not cleared" with a new date.
+export const setSupplierChequeStatus = async (id, status, extra = {}) =>
+  (await API.post(`/supplier-cheques/${id}/status/`, { status, ...extra })).data;
 export const deleteSupplierCheque = async (id) =>
   await API.delete(`/supplier-cheques/${id}/delete/`);
 
@@ -181,8 +189,9 @@ export const cancelSale = async (id, data) =>
   (await API.post(`/sales/${id}/cancel/`, data)).data;
 export const reverseSale = async (id) =>
   (await API.post(`/sales/${id}/reverse/`)).data;
-export const markSaleAsPaid = async (id, amount) =>
-  (await API.post(`/sales/${id}/mark-paid/`, amount != null ? { amount } : {})).data;
+// payment: { payment_method, payment_reference?, cheque_number?, cheque_bank?, cheque_date? }
+export const markSaleAsPaid = async (id, amount, payment = {}) =>
+  (await API.post(`/sales/${id}/mark-paid/`, { ...(amount != null ? { amount } : {}), ...payment })).data;
 // Past repair/labour charges, grouped by description — powers the price-recall
 // dropdown in the POS "Add Repair / Labor" modal. Pass the cart's plate to have
 // that vehicle's own bills floated to the top of each suggestion.
@@ -322,6 +331,17 @@ export const createQuotation = async (data) => (await API.post("/quotations/crea
 export const updateQuotation = async (id, data) => (await API.patch(`/quotations/${id}/update/`, data)).data;
 export const deleteQuotation = async (id) => await API.delete(`/quotations/${id}/delete/`);
 export const quotationToPos = async (id) => (await API.post(`/quotations/${id}/to-pos/`)).data;
+
+// --- SHOP SETTINGS: authorised signature (stored on Cloudinary) ---
+export const fetchSignature = async () => (await API.get("/settings/signature/")).data;
+export const uploadSignature = async (file) => {
+  const form = new FormData();
+  form.append("signature", file);
+  return (await API.post("/settings/signature/", form)).data;
+};
+export const deleteSignature = async () => (await API.delete("/settings/signature/")).data;
+export const setSignatureEnabled = async (enabled) =>
+  (await API.patch("/settings/signature/", { enabled })).data;
 
 // --- VEHICLE INSPECTION SERVICES (inspection sheet and its printed report) ---
 // The create/update calls take a FormData built by the caller and set no

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import {
   fetchCustomers,
@@ -588,6 +588,17 @@ const CustomerPage = () => {
   const [editCustomer, setEditCustomer] = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [historyCustomer, setHistoryCustomer] = useState(null);
+
+  // Arriving again on this page (e.g. the "Customers" breadcrumb while it's
+  // filtered to one customer) takes the new visit's search, or clears it.
+  const firstVisit = useRef(true);
+  useEffect(() => {
+    if (firstVisit.current) {
+      firstVisit.current = false;
+      return;
+    }
+    setSearchTerm(location.state?.search || "");
+  }, [location.key]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const load = useCallback(async () => {
     setLoading(true);

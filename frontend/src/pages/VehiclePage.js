@@ -128,12 +128,12 @@ const VehiclePage = () => {
   };
 
   // --- 4. Filter Logic ---
-  const filteredVehicles = vehicles.filter(
-    (v) =>
-      v.make.toLowerCase().includes(searchTerm.trim().toLowerCase()) ||
-      v.model.toLowerCase().includes(searchTerm.trim().toLowerCase()) ||
-      (v.year && v.year.toString().includes(searchTerm.trim()))
-  );
+  // Every typed word must appear somewhere in "year make model", in any order.
+  const searchWords = searchTerm.toLowerCase().split(/\s+/).filter(Boolean);
+  const filteredVehicles = vehicles.filter((v) => {
+    const fullName = `${v.year || ""} ${v.make || ""} ${v.model || ""}`.toLowerCase();
+    return searchWords.every((w) => fullName.includes(w));
+  });
 
   return (
     <div className="p-4 md:p-8 min-h-screen bg-gray-50 relative">

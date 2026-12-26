@@ -1,4 +1,5 @@
 import React, { forwardRef } from "react";
+import { paymentMethodText } from "./paymentMethod";
 import logo from "../assets/logo.png";
 import { getVehicleInfo } from "./billingVehicle";
 import { invoiceBankRows } from "./bankDetails";
@@ -240,6 +241,12 @@ const Invoice = forwardRef(({ sale, cartItems }, ref) => {
             <div className="flex justify-between px-3 py-1.5">
               <span className="text-gray-600">Discount</span>
               <span>- {formatAmount(totalSavings)}</span>
+            </div>
+          )}
+          {paymentMethodText(sale) && (
+            <div className="flex justify-between gap-3 px-3 py-1.5">
+              <span className="text-gray-600 shrink-0">Paid by</span>
+              <span className="text-right">{paymentMethodText(sale)}</span>
             </div>
           )}
           {showDue ? (

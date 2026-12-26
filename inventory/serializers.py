@@ -1,7 +1,7 @@
 from rest_framework import serializers
 from django.db.models.functions import Upper
 from decimal import Decimal
-from .models import Supplier, Part, Vehicle, Customer, CustomerVehicle, Sale, SaleItem, ActiveCart, Employee, Attendance, Payroll, Holiday, RestockRecord, Estimate, RepairService, VehicleInspection, Quotation, QuotationItem, PurchaseOrder, PurchaseOrderItem, SupplierInvoice, SupplierCheque, ChequeAllocation, ChequeBank, ChequeBook
+from .models import Supplier, Part, Vehicle, Customer, CustomerVehicle, Sale, SaleItem, SalePayment, ActiveCart, Employee, Attendance, Payroll, Holiday, RestockRecord, Estimate, RepairService, VehicleInspection, Quotation, QuotationItem, PurchaseOrder, PurchaseOrderItem, SupplierInvoice, SupplierCheque, ChequeAllocation, ChequeBank, ChequeBook, bank_holiday_dates
 
 # --- 1. SUPPLIER ---
 class SupplierSerializer(serializers.ModelSerializer):
@@ -198,6 +198,13 @@ def build_vehicle_registry_context(sales):
     return {'vehicle_registry': {v.plate: v for v in vehicles}}
 
 
+class SalePaymentSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = SalePayment
+        fields = ['id', 'amount', 'received_at', 'payment_method', 'payment_reference',
+                  'cheque_number', 'cheque_bank', 'cheque_date']
+
+
 class SaleSerializer(serializers.ModelSerializer):
     # We allow writing items here now so we can send the whole cart in one JSON
     items = SaleItemSerializer(many=True)
@@ -205,6 +212,7 @@ class SaleSerializer(serializers.ModelSerializer):
     # the registered number" without a second lookup per sale.
     customer_phone = serializers.CharField(source='customer.phone', read_only=True, default=None)
     vehicle_details = serializers.SerializerMethodField()
+    payments = SalePaymentSerializer(many=True, read_only=True)
 
     class Meta:
         model = Sale
@@ -213,6 +221,8 @@ class SaleSerializer(serializers.ModelSerializer):
             'vehicle_details', 'created_at',
             'total_amount', 'items', 'status', 'cancel_reason', 'payment_status', 'amount_paid',
             'credit_note', 'credit_settled_at', 'mileage', 'notes',
+            'payment_method', 'payment_reference', 'cheque_number', 'cheque_bank', 'cheque_date',
+            'payments',
         ]
         read_only_fields = ['credit_settled_at']
 
@@ -290,6 +300,23 @@ class SaleSerializer(serializers.ModelSerializer):
 # --- 5b. ESTIMATE (insurance claim repair estimate) ---
 class EstimateSerializer(serializers.ModelSerializer):
     vehicle_details = CustomerVehicleSerializer(source='vehicle', read_only=True)
+    parent_number = serializers.CharField(source='parent.estimate_number', read_only=True, default=None)
+    parent_date = serializers.DateField(source='parent.date', read_only=True, default=None)
+    is_supplementary = serializers.BooleanField(read_only=True)
+    supplementaries = serializers.SerializerMethodField()
+
+    def get_supplementaries(self, obj):
+        # Summary only — enough for the list page and the builder to link to them.
+        return [
+            {
+                'id': str(s.id),
+                'estimate_number': s.estimate_number,
+                'date': s.date,
+                'total_amount': s.total_amount,
+                'has_pending_quotation': s.has_pending_quotation,
+            }
+            for s in sorted(obj.supplementaries.all(), key=lambda s: s.created_at)
+        ]
 
     class Meta:
         model = Estimate
@@ -300,6 +327,7 @@ class EstimateSerializer(serializers.ModelSerializer):
             'date', 'validity_days',
             'owner_name', 'owner_phone', 'owner_address', 'notes', 'show_bank_details', 'sections',
             'total_amount', 'has_pending_quotation', 'created_at', 'updated_at',
+            'parent', 'parent_number', 'parent_date', 'is_supplementary', 'supplementaries',
         ]
         # All derived server-side: the reference number is allocated on create,
         # the vehicle link is resolved from the plate, and the total (plus the
@@ -715,12 +743,24 @@ class SupplierChequeSerializer(serializers.ModelSerializer):
     # The supplier's name, or the payee for a cheque not written to a supplier.
     supplier_name = serializers.CharField(source='payee_name', read_only=True)
     allocations = ChequeAllocationSerializer(many=True, read_only=True)
+    # The day the bank clears it (next banking day after the cheque date).
+    clearing_date = serializers.SerializerMethodField()
+
+    def get_clearing_date(self, obj):
+        if obj.method != SupplierCheque.METHOD_CHEQUE or not obj.cheque_date:
+            return None
+        # One holiday query per response, not per cheque.
+        holidays = self.context.get('_bank_holidays')
+        if holidays is None:
+            holidays = bank_holiday_dates()
+            self.context['_bank_holidays'] = holidays
+        return obj.clearing_date(holidays)
 
     class Meta:
         model = SupplierCheque
         fields = [
             'id', 'supplier', 'method', 'payee', 'supplier_name', 'cheque_number', 'cheque_bank', 'bank', 'cheque_date', 'issued_date',
-            'amount', 'status', 'hold_pending', 'notes', 'allocations', 'created_at', 'updated_at',
+            'amount', 'status', 'hold_pending', 'retry_clear_date', 'clearing_date', 'notes', 'allocations', 'created_at', 'updated_at',
         ]
 
 

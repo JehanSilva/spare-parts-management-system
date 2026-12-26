@@ -34,12 +34,25 @@ const lkr = (amount) =>
 const sumOf = (list) => list.reduce((n, c) => n + (parseFloat(c.amount) || 0), 0);
 const dayName = (iso, opts) => new Date(`${iso}T00:00:00`).toLocaleDateString("en-GB", opts);
 
-const ChequeLine = ({ c, strong }) => (
+// The day the bank actually clears a cheque: the server's next banking day
+// after the cheque date (weekends and bank holidays skipped), or a retry date
+// set after it bounced. Falls back to the next calendar day.
+const clearDayOf = (c) => {
+  if (c.retry_clear_date) return String(c.retry_clear_date);
+  if (c.clearing_date) return String(c.clearing_date);
+  const d = new Date(`${c.cheque_date}T00:00:00`);
+  d.setDate(d.getDate() + 1);
+  return isoDay(d);
+};
+const shortDay = (iso) => dayName(iso, { weekday: "short", day: "numeric", month: "short" });
+
+const ChequeLine = ({ c, strong, showDated }) => (
   <div className={`flex items-center justify-between gap-3 py-2 ${strong ? "" : "text-sm"}`}>
     <div className="min-w-0">
       <p className={`truncate ${strong ? "font-bold text-gray-900" : "font-semibold text-gray-700"}`}>{c.supplier_name}</p>
       <p className="text-xs text-gray-500 truncate">
         #{c.cheque_number}{c.bank && ` · ${c.bank}`}
+        {showDated && c.cheque_date && ` · dated ${shortDay(String(c.cheque_date))}`}
       </p>
     </div>
     <span className={`whitespace-nowrap ${strong ? "font-extrabold text-gray-900" : "font-bold text-gray-700"}`}>{lkr(c.amount)}</span>
@@ -81,24 +94,36 @@ const UpcomingCheques = () => {
 
   const now = shopNowLocal();
   const today = isoDay(now);
-  const days = Array.from({ length: 7 }, (_, i) => isoDay(new Date(now.getFullYear(), now.getMonth(), now.getDate() + i + 1)));
+  const weekEnd = isoDay(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 7));
   const live = cheques.filter((c) => c.status !== "CANCELLED");
+  // Written today (deposited today).
   const todays = live.filter((c) => String(c.cheque_date) === today);
-  const upcoming = days
-    .map((day) => ({ day, items: live.filter((c) => String(c.cheque_date) === day) }))
-    .filter((d) => d.items.length);
-  const weekCount = todays.length + upcoming.reduce((n, d) => n + d.items.length, 0);
-  const weekTotal = sumOf(todays) + upcoming.reduce((n, d) => n + sumOf(d.items), 0);
-  const laterCount = weekCount - todays.length;
+  const todaysClearDay = todays.length ? clearDayOf(todays[0]) : null;
 
-  // A cheque deposited on its date clears the next day, so yesterday's
-  // still-pending cheques are the money that must be in the account today.
-  // Cash payments and cheques already marked cleared need nothing.
-  const yesterday = isoDay(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1));
-  const clearing = live.filter(
-    (c) => String(c.cheque_date) === yesterday && c.method !== "CASH" && c.status === "PENDING"
+  // Money still to leave the account: unpaid cheques (not cash, not already
+  // cleared), by the day they clear. One that bounced with no new date waits
+  // to be cleared by hand, so it isn't scheduled here.
+  const pending = live.filter(
+    (c) => c.method !== "CASH" && c.status === "PENDING" && clearDayOf(c) >= today
   );
+  // The next day anything clears — today on a banking day, Monday over a weekend.
+  const nextClearDay = pending.reduce((min, c) => {
+    const d = clearDayOf(c);
+    return !min || d < min ? d : min;
+  }, null);
+  const clearing = nextClearDay && nextClearDay <= weekEnd ? pending.filter((c) => clearDayOf(c) === nextClearDay) : [];
+  const clearingToday = nextClearDay === today;
   const clearingTotal = sumOf(clearing);
+  // Later clearing days this week, after the one in the box above.
+  const upcoming = [...new Set(pending.map(clearDayOf))]
+    .filter((d) => d !== nextClearDay && d <= weekEnd)
+    .sort()
+    .map((day) => ({ day, items: pending.filter((c) => clearDayOf(c) === day) }));
+  const weekCount = clearing.length + upcoming.reduce((n, d) => n + d.items.length, 0);
+  const weekTotal = clearingTotal + upcoming.reduce((n, d) => n + sumOf(d.items), 0);
+  const laterCount = upcoming.reduce((n, d) => n + d.items.length, 0);
+  // Which days' cheques are in the clearing box, e.g. "Fri 25 Dec, Sat 26 Dec".
+  const clearingFrom = [...new Set(clearing.map((c) => String(c.cheque_date)))].sort().map(shortDay).join(", ");
   // Split by account when the cheques are drawn on more than one.
   const byAccount = Object.entries(
     clearing.reduce((acc, c) => {
@@ -109,7 +134,7 @@ const UpcomingCheques = () => {
   );
 
   if (collapsed) {
-    const hasToday = todays.length > 0 || clearing.length > 0;
+    const hasToday = todays.length > 0 || clearingToday;
     return (
       <button
         type="button"
@@ -130,7 +155,9 @@ const UpcomingCheques = () => {
           </p>
           <p className="text-xs text-gray-500">
             {clearing.length > 0 && (
-              <span className="font-bold text-amber-700">Need {lkr(clearingTotal)} in the account for yesterday's · </span>
+              <span className="font-bold text-amber-700">
+                Need {lkr(clearingTotal)} in the account {clearingToday ? "today" : `by ${shortDay(nextClearDay)}`} ·{" "}
+              </span>
             )}
             {laterCount ? `${laterCount} more in the next 7 days` : "Nothing else this week"}
           </p>
@@ -151,8 +178,8 @@ const UpcomingCheques = () => {
             <h2 className="text-lg font-bold text-gray-900">Cheques this week</h2>
             <p className="text-sm text-gray-500">
               {weekCount
-                ? `${weekCount} cheque${weekCount === 1 ? "" : "s"} · ${lkr(weekTotal)} over the next 7 days`
-                : "Nothing due over the next 7 days"}
+                ? `${weekCount} cheque${weekCount === 1 ? "" : "s"} · ${lkr(weekTotal)} clearing over the next 7 days`
+                : "Nothing clearing over the next 7 days"}
             </p>
           </div>
         </div>
@@ -176,19 +203,23 @@ const UpcomingCheques = () => {
 
       <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)] gap-4">
         <div className="h-fit space-y-4">
-          {/* Clearing today — yesterday's cheques */}
+          {/* Next clearing day — today on a banking day, else e.g. Monday */}
           <div className={`rounded-2xl p-4 border-2 ${clearing.length ? "border-amber-500 bg-amber-50" : "border-gray-200 bg-gray-50"}`}>
             <div className="flex items-baseline justify-between gap-2">
               <p className={`text-xs font-extrabold uppercase tracking-wider ${clearing.length ? "text-amber-800" : "text-gray-500"}`}>
-                Clearing today · from {dayName(yesterday, { weekday: "short", day: "numeric", month: "short" })}
+                {clearing.length
+                  ? `${clearingToday ? "Clearing today" : "Next clearing"} · ${shortDay(nextClearDay)}`
+                  : `Clearing today · ${shortDay(today)}`}
               </p>
               {clearing.length > 0 && <span className="text-sm font-extrabold text-amber-800">{lkr(clearingTotal)}</span>}
             </div>
             {clearing.length ? (
               <>
                 <p className="mt-1 text-sm text-amber-900">
-                  Keep at least <span className="font-extrabold">{lkr(clearingTotal)}</span> in the account today for
-                  yesterday's {clearing.length === 1 ? "cheque" : `${clearing.length} cheques`} to clear.
+                  Keep at least <span className="font-extrabold">{lkr(clearingTotal)}</span> in the account{" "}
+                  {clearingToday ? "today" : `by ${shortDay(nextClearDay)}`} for the{" "}
+                  {clearing.length === 1 ? "cheque" : `${clearing.length} cheques`} dated {clearingFrom} to clear.
+                  {!clearingToday && <span className="block text-xs text-amber-700 mt-0.5">Nothing clears before then.</span>}
                 </p>
                 {byAccount.length > 1 && (
                   <div className="mt-2 rounded-lg bg-white/70 border border-amber-200 px-3 py-1.5 text-xs">
@@ -201,11 +232,11 @@ const UpcomingCheques = () => {
                   </div>
                 )}
                 <div className="mt-1 divide-y divide-amber-200">
-                  {clearing.map((c) => <ChequeLine key={c.id} c={c} strong />)}
+                  {clearing.map((c) => <ChequeLine key={c.id} c={c} strong showDated />)}
                 </div>
               </>
             ) : (
-              <p className="mt-3 text-sm text-gray-500">No pending cheques from yesterday.</p>
+              <p className="mt-3 text-sm text-gray-500">No cheques clearing this week.</p>
             )}
           </div>
 
@@ -225,14 +256,16 @@ const UpcomingCheques = () => {
               <p className="mt-3 text-sm text-gray-500">No cheques dated today.</p>
             )}
             {todays.length > 0 && (
-              <p className="mt-2 text-xs text-red-700/80">Deposited today, these clear tomorrow.</p>
+              <p className="mt-2 text-xs text-red-700/80">
+                Deposited today, {todays.length === 1 ? "it clears" : "these clear"} on {shortDay(todaysClearDay)}.
+              </p>
             )}
           </div>
         </div>
 
         {/* Coming days — dimmed */}
         <div className="rounded-2xl border border-gray-100 bg-gray-50/70 p-4 opacity-80 hover:opacity-100 transition-opacity">
-          <p className="text-xs font-extrabold uppercase tracking-wider text-gray-500 mb-1">Coming up</p>
+          <p className="text-xs font-extrabold uppercase tracking-wider text-gray-500 mb-1">Clearing later this week</p>
           {upcoming.length ? (
             <div className="divide-y divide-gray-200/70">
               {upcoming.map(({ day, items }) => (
@@ -243,13 +276,13 @@ const UpcomingCheques = () => {
                     <p className="text-[10px] text-gray-400">{dayName(day, { month: "short" })}</p>
                   </div>
                   <div className="flex-1 min-w-0 divide-y divide-gray-100">
-                    {items.map((c) => <ChequeLine key={c.id} c={c} />)}
+                    {items.map((c) => <ChequeLine key={c.id} c={c} showDated />)}
                   </div>
                 </div>
               ))}
             </div>
           ) : (
-            <p className="mt-2 text-sm text-gray-400">No cheques in the next 7 days.</p>
+            <p className="mt-2 text-sm text-gray-400">Nothing else clears in the next 7 days.</p>
           )}
         </div>
       </div>

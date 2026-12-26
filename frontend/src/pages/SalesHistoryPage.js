@@ -555,7 +555,14 @@ const CustomerNameLink = ({ sale, onOpen, children, className = "" }) => {
 const SalesHistoryPage = () => {
   const navigate = useNavigate();
   const openCustomer = (sale) =>
-    navigate("/customers", { state: { search: (sale.customer_phone || sale.customer_name || "").trim() } });
+    navigate("/customers", {
+      state: {
+        search: (sale.customer_phone || sale.customer_name || "").trim(),
+        // Lets the breadcrumbs read Home › Sales › Customers › <name>.
+        from: { label: "Sales", path: "/sales-history" },
+        crumb: sale.customer_name,
+      },
+    });
   // Billing method (Home → Options): "Receipt" or "Invoice".
   const { documentLabel } = useSettings();
   const [sales, setSales] = useState([]);

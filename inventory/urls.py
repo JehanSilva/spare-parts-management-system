@@ -52,6 +52,7 @@ urlpatterns = [
     path('parts/bulk-upload/', views.bulk_upload_parts, name='bulk_upload_parts'),
     path('parts/bulk-upload/resolve/', views.resolve_bulk_upload_conflicts, name='resolve_bulk_upload_conflicts'),
     path('parts/bulk-upload/cancel/', views.cancel_bulk_upload, name='cancel_bulk_upload'),
+    path('parts/bulk-image/', views.bulk_set_part_image, name='bulk_set_part_image'),
     path('parts/<uuid:pk>/update/', views.update_part, name='update_part'),
     path('parts/<uuid:pk>/delete/', views.delete_part, name='delete_part'),
     path('parts/<uuid:pk>/compatible/link/', views.link_compatible_part, name='link_compatible_part'),

@@ -5250,3 +5250,47 @@ class AuthorisedSignatureTest(TestCase):
         text = SimpleUploadedFile("sig.txt", b"hello", content_type='text/plain')
         self.assertEqual(self.client.post(self.url, {"signature": text}, format='multipart').status_code, 400)
         self.assertEqual(self.client.post(self.url, {}, format='multipart').status_code, 400)
+
+
+@override_settings(
+    # Never upload to the live Cloudinary account.
+    MEDIA_ROOT=tempfile.mkdtemp(),
+    STORAGES={
+        "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+        "staticfiles": {"BACKEND": "django.core.files.storage.StaticFilesStorage"},
+    },
+)
+class BulkPartImageTest(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.user = User.objects.create_user(username="img", password="password")
+        self.client.force_authenticate(user=self.user)
+        self.url = reverse('bulk_set_part_image')
+        self.a = Part.objects.create(name="Pad A", part_number="PA-1", buy_price=1, sell_price=2, stock_qty=1)
+        self.b = Part.objects.create(name="Pad B", part_number="PB-1", buy_price=1, sell_price=2, stock_qty=1)
+        self.c = Part.objects.create(name="Pad C", part_number="PC-1", buy_price=1, sell_price=2, stock_qty=1)
+
+    def _png(self):
+        return SimpleUploadedFile("pad.png", TINY_PNG, content_type='image/png')
+
+    def test_same_image_to_several_parts_each_own_copy(self):
+        res = self.client.post(self.url, {"image": self._png(), "part_ids": [str(self.a.id), str(self.b.id)]}, format='multipart')
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(res.data['updated']), 2)
+        self.a.refresh_from_db(); self.b.refresh_from_db(); self.c.refresh_from_db()
+        self.assertTrue(self.a.image and self.b.image)
+        self.assertFalse(self.c.image)
+        self.assertNotEqual(self.a.image.name, self.b.image.name)
+        # Replacing one part's picture must not blank the other.
+        self.a.image.delete(save=True)
+        self.b.refresh_from_db()
+        self.assertTrue(self.b.image.storage.exists(self.b.image.name))
+
+    def test_comma_separated_ids(self):
+        res = self.client.post(self.url, {"image": self._png(), "part_ids": f"{self.a.id},{self.c.id}"}, format='multipart')
+        self.assertEqual(len(res.data['updated']), 2)
+
+    def test_rejects_non_image_and_missing_selection(self):
+        bad = SimpleUploadedFile("x.txt", b"hello", content_type='text/plain')
+        self.assertEqual(self.client.post(self.url, {"image": bad, "part_ids": [str(self.a.id)]}, format='multipart').status_code, 400)
+        self.assertEqual(self.client.post(self.url, {"image": self._png()}, format='multipart').status_code, 400)

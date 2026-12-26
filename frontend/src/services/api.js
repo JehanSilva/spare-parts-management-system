@@ -58,6 +58,13 @@ export const fetchParts = async (params) => {
   const response = await API.get("/parts/", { params });
   return response.data;
 };
+// The same picture on many parts at once; each part gets its own copy.
+export const bulkSetPartImage = async (partIds, file) => {
+  const form = new FormData();
+  form.append("image", file);
+  partIds.forEach((id) => form.append("part_ids", id));
+  return (await API.post("/parts/bulk-image/", form, { headers: { "Content-Type": "multipart/form-data" } })).data;
+};
 export const createPart = async (data) =>
   (await API.post("/parts/add/", data)).data;
 export const bulkUploadParts = async (file, invoiceNumber = "") => {

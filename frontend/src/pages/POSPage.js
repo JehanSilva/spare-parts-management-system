@@ -2352,7 +2352,7 @@ const POSPage = () => {
     } catch (error) {
       console.error("Failed to sync carts before leaving POS", error);
     }
-    navigate("/customers", { state: { search: term } });
+    navigate("/customers", { state: { search: term, from: { label: "POS", path: "/pos" } } });
   };
 
   // Link (or, if there's no vehicle yet, simply select) a customer — chosen

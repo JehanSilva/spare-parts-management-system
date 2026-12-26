@@ -12,6 +12,7 @@ from datetime import date, datetime, timedelta
 from django.db.models.functions import TruncDate, Coalesce, Replace, Upper
 from rest_framework import status
 from django.db.models import Sum, F, Value, DecimalField, Count, Min, Max
+from django.core.files.base import ContentFile
 from .models import InterchangeGroup, Part, Supplier, Sale, SaleItem, SalePayment, ActiveCart, Employee, Attendance, Payroll, Holiday, RestockRecord, Customer, CustomerVehicle, Estimate, RepairService, VehicleInspection, INSPECTION_NUMBER_START, Quotation, QuotationItem, PurchaseOrder, PurchaseOrderItem, SupplierInvoice, SupplierCheque, ChequeAllocation, ChequeBank, ChequeBook, ShopSettings
 from .serializers import PartSerializer, SupplierSerializer, SaleSerializer, PartMinimalSerializer, ActiveCartSerializer, EmployeeSerializer, AttendanceSerializer, PayrollSerializer, HolidaySerializer, RestockEntrySerializer, RestockRecordSerializer, CustomerSerializer, CustomerVehicleSerializer, EstimateSerializer, RepairServiceSerializer, VehicleInspectionSerializer, QuotationSerializer, build_vehicle_registry_context, PurchaseOrderSerializer, SupplierInvoiceSerializer, SupplierChequeSerializer, ChequeBankSerializer, ChequeBookSerializer, invoice_payment_info
 from decimal import Decimal, InvalidOperation
@@ -846,6 +847,60 @@ def update_part(request, pk):
         serializer.save()
         return Response(serializer.data)
     return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+PART_IMAGE_TYPES = {'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif'}
+PART_IMAGE_MAX_BYTES = 10 * 1024 * 1024
+BULK_IMAGE_MAX_PARTS = 200
+
+
+@api_view(['POST'])
+def bulk_set_part_image(request):
+    """
+    POST /parts/bulk-image/ (multipart): "image" + "part_ids" (repeated, or
+    one comma-separated value). Gives every listed part the same picture.
+
+    Each part gets its own copy of the file rather than all pointing at one:
+    django_cleanup deletes a part's old file when its image is replaced or the
+    part is deleted, which would blank every other part sharing it.
+    """
+    upload = request.FILES.get('image')
+    if not upload:
+        return Response({"error": "Choose an image to upload."}, status=status.HTTP_400_BAD_REQUEST)
+    ext = PART_IMAGE_TYPES.get(upload.content_type)
+    if not ext:
+        return Response({"error": "Use a PNG, JPEG, WebP or GIF image."}, status=status.HTTP_400_BAD_REQUEST)
+    if upload.size > PART_IMAGE_MAX_BYTES:
+        return Response({"error": "The image must be 10 MB or smaller."}, status=status.HTTP_400_BAD_REQUEST)
+
+    raw_ids = request.data.getlist('part_ids') if hasattr(request.data, 'getlist') else request.data.get('part_ids', [])
+    if isinstance(raw_ids, str):
+        raw_ids = [raw_ids]
+    ids = {i.strip() for chunk in raw_ids for i in str(chunk).split(',') if i.strip()}
+    if not ids:
+        return Response({"error": "Select at least one part."}, status=status.HTTP_400_BAD_REQUEST)
+    if len(ids) > BULK_IMAGE_MAX_PARTS:
+        return Response({"error": f"Select at most {BULK_IMAGE_MAX_PARTS} parts at a time."}, status=status.HTTP_400_BAD_REQUEST)
+    try:
+        parts = list(Part.objects.filter(pk__in=ids))
+    except (ValueError, DjangoValidationError):
+        return Response({"error": "One of the selected parts is not valid."}, status=status.HTTP_400_BAD_REQUEST)
+    if not parts:
+        return Response({"error": "None of the selected parts were found."}, status=status.HTTP_404_NOT_FOUND)
+
+    data = upload.read()
+    updated, failed = [], []
+    for part in parts:
+        try:
+            part.image.save(f"{part.part_number or part.pk}.{ext}", ContentFile(data), save=True)
+            updated.append(part)
+        except Exception:  # a storage hiccup on one part shouldn't lose the rest
+            failed.append(part.name)
+    return Response({
+        "updated": PartSerializer(updated, many=True).data,
+        "failed": failed,
+        "missing": len(ids) - len(parts),
+    })
+
 
 # --- COMPATIBLE (INTERCHANGEABLE) PARTS ---
 def _compatible_payload(part):

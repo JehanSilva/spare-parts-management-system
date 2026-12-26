@@ -14,8 +14,13 @@ import {
   ShoppingCart,
   Minus,
   Loader2,
+  CheckSquare,
+  Check,
+  ImagePlus,
+  Upload,
 } from "lucide-react";
 import {
+  bulkSetPartImage,
   deletePart,
   createPart,
   updatePart,
@@ -734,6 +739,160 @@ const OrderLineRow = ({ line, onSaved, onRemoved, onError }) => {
   );
 };
 
+// Redraw any browser-readable image as a PNG file; null if it can't be read.
+const redrawAsPng = (blob) =>
+  new Promise((resolve) => {
+    const url = URL.createObjectURL(blob);
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement("canvas");
+      canvas.width = img.naturalWidth;
+      canvas.height = img.naturalHeight;
+      canvas.getContext("2d").drawImage(img, 0, 0);
+      URL.revokeObjectURL(url);
+      canvas.toBlob((png) => resolve(png ? new File([png], "pasted.png", { type: "image/png" }) : null), "image/png");
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      resolve(null);
+    };
+    img.src = url;
+  });
+
+// --- One picture for many parts (Inventory → Select → Set image) ---
+// Choose, drop or paste (Ctrl+V into the box) an image; every selected part
+// gets its own copy.
+const BulkImageModal = ({ parts, onClose, onDone }) => {
+  const [file, setFile] = useState(null);
+  const [preview, setPreview] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [dragging, setDragging] = useState(false);
+  const inputRef = useRef(null);
+  const withImage = parts.filter((p) => p.image).length;
+
+  const take = async (f) => {
+    if (!f) return;
+    let img = f;
+    // Clipboards and some browsers hand over other formats (BMP, TIFF, AVIF)
+    // or no type at all: redraw those as PNG, which the server takes.
+    if (!/^image\/(png|jpe?g|webp|gif)$/.test(img.type)) {
+      img = await redrawAsPng(img);
+      if (!img) return setError("That isn't an image this browser can read. Use a PNG, JPEG, WebP or GIF.");
+    }
+    if (img.size > 10 * 1024 * 1024) return setError("The image must be 10 MB or smaller.");
+    setError("");
+    setFile(img);
+  };
+
+  useEffect(() => {
+    if (!file) return setPreview(null);
+    const url = URL.createObjectURL(file);
+    setPreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+
+  // Paste straight into the image box, same as the Add Part form's photo box.
+  const handlePaste = (e) => {
+    const item = [...(e.clipboardData?.items || [])].find((i) => i.type.indexOf("image") !== -1);
+    const pasted = item?.getAsFile();
+    if (pasted) {
+      e.preventDefault();
+      take(pasted);
+    }
+  };
+  const dropRef = useRef(null);
+  useEffect(() => {
+    dropRef.current?.focus(); // so Ctrl+V works as soon as the window opens
+  }, []);
+
+  const apply = async () => {
+    if (!file || saving) return;
+    setSaving(true);
+    setError("");
+    try {
+      const result = await bulkSetPartImage(parts.map((p) => p.id), file);
+      onDone(result);
+    } catch (err) {
+      setError(apiErrorMessage(err));
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-[10000] flex items-center justify-center p-4 bg-black/40 backdrop-blur-sm" onClick={() => !saving && onClose()}>
+      <div onClick={(e) => e.stopPropagation()} className="bg-white rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden">
+        <div className="p-4 border-b border-gray-100 flex items-center gap-3">
+          <div className="p-2 rounded-full bg-red-50 text-red-600"><ImagePlus size={20} /></div>
+          <div className="min-w-0">
+            <h3 className="font-bold text-gray-900">Set image for {parts.length} part{parts.length === 1 ? "" : "s"}</h3>
+            <p className="text-xs text-gray-500">The same picture is added to every selected part.</p>
+          </div>
+          <button type="button" onClick={onClose} disabled={saving} className="ml-auto text-gray-400 hover:text-gray-600"><XCircle size={20} /></button>
+        </div>
+
+        <div className="p-4 space-y-3">
+          <input ref={inputRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" className="hidden" onChange={(e) => take(e.target.files?.[0])} />
+          <div
+            ref={dropRef}
+            tabIndex="0"
+            role="button"
+            onPaste={handlePaste}
+            onClick={() => inputRef.current?.click()}
+            onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), inputRef.current?.click())}
+            onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={(e) => { e.preventDefault(); setDragging(false); take(e.dataTransfer.files?.[0]); }}
+            className={`w-full h-48 rounded-xl border-2 border-dashed flex flex-col items-center justify-center gap-1 overflow-hidden transition-colors cursor-pointer focus:outline-none focus:border-gray-900 ${dragging ? "border-red-400 bg-red-50" : "border-gray-300 bg-gray-50 hover:bg-gray-100"}`}
+          >
+            {preview ? (
+              <img src={preview} alt="" className="h-full w-full object-contain" />
+            ) : (
+              <>
+                <Upload size={22} className="text-gray-400" />
+                <span className="font-bold text-sm text-gray-700">Choose an image</span>
+                <span className="text-xs text-gray-400">or drop it here, or paste (Ctrl+V)</span>
+              </>
+            )}
+          </div>
+          {preview && (
+            <button type="button" onClick={() => inputRef.current?.click()} className="text-xs font-bold text-red-600 hover:underline">Choose a different image</button>
+          )}
+
+          <div className="max-h-28 overflow-y-auto rounded-lg border border-gray-100 divide-y divide-gray-100 text-xs">
+            {parts.map((p) => (
+              <div key={p.id} className="px-3 py-1.5 flex items-center gap-2">
+                <span className="font-semibold text-gray-800 truncate">{p.name}</span>
+                <span className="font-mono text-gray-400 truncate">{p.part_number}</span>
+                {p.image && <span className="ml-auto shrink-0 text-amber-600 font-bold">has image</span>}
+              </div>
+            ))}
+          </div>
+          {withImage > 0 && (
+            <p className="text-xs font-semibold text-amber-700 flex items-center gap-1">
+              <AlertTriangle size={13} /> {withImage} of these already {withImage === 1 ? "has an image" : "have images"} — {withImage === 1 ? "it" : "they"} will be replaced.
+            </p>
+          )}
+          {error && <p className="text-sm font-semibold text-red-600">{error}</p>}
+        </div>
+
+        <div className="px-4 pb-4 flex gap-2">
+          <button type="button" onClick={onClose} disabled={saving} className="px-4 py-2.5 rounded-xl font-bold text-gray-600 bg-gray-100 hover:bg-gray-200">Cancel</button>
+          <button
+            type="button"
+            onClick={apply}
+            disabled={!file || saving}
+            className="flex-1 py-2.5 rounded-xl font-bold text-white bg-red-600 hover:bg-red-700 disabled:opacity-50 flex items-center justify-center gap-2"
+          >
+            {saving ? <Loader2 size={16} className="animate-spin" /> : <ImagePlus size={16} />}
+            {saving ? "Uploading…" : `Apply to ${parts.length} part${parts.length === 1 ? "" : "s"}`}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 // --- Add a part to its supplier's purchase order ---
 // Each supplier has one open draft order; the server finds or starts it, so
 // parts from different suppliers land on separate orders automatically.
@@ -1025,6 +1184,20 @@ const InventoryPage = () => {
   const [editingPart, setEditingPart] = useState(null);
   const [showRestockModal, setShowRestockModal] = useState(false);
   const [orderPart, setOrderPart] = useState(null);
+  // Select mode: tap cards to pick several parts, then give them one image.
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
+  const [bulkImageOpen, setBulkImageOpen] = useState(false);
+  const toggleSelected = (id) =>
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      next.has(id) ? next.delete(id) : next.add(id);
+      return next;
+    });
+  const exitSelectMode = () => {
+    setSelectMode(false);
+    setSelectedIds(new Set());
+  };
   const [restockInitialPart, setRestockInitialPart] = useState(null);
 
   // ── Filter States ────────────────────────────────────────────────────────
@@ -1379,6 +1552,55 @@ const InventoryPage = () => {
       />
 
       {/* --- QUICK RESTOCK MODAL --- */}
+      {/* Select mode: what's picked and what to do with it */}
+      {selectMode && (
+        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[60] w-[calc(100%-2rem)] max-w-2xl bg-gray-900 text-white rounded-2xl shadow-2xl px-4 py-3 flex flex-wrap items-center gap-2">
+          <span className="font-bold text-sm mr-1">{selectedIds.size} selected</span>
+          <button
+            onClick={() => setSelectedIds(new Set(parts.map((p) => p.id)))}
+            className="px-3 py-1.5 rounded-lg text-xs font-bold bg-white/10 hover:bg-white/20"
+          >
+            Select all shown ({parts.length})
+          </button>
+          {selectedIds.size > 0 && (
+            <button onClick={() => setSelectedIds(new Set())} className="px-3 py-1.5 rounded-lg text-xs font-bold bg-white/10 hover:bg-white/20">
+              Clear
+            </button>
+          )}
+          <div className="ml-auto flex gap-2">
+            <button onClick={exitSelectMode} className="px-3 py-2 rounded-lg text-sm font-bold text-gray-300 hover:text-white">
+              Cancel
+            </button>
+            <button
+              onClick={() => setBulkImageOpen(true)}
+              disabled={selectedIds.size === 0}
+              className="px-4 py-2 rounded-lg text-sm font-bold bg-white text-gray-900 hover:bg-gray-100 disabled:opacity-40 flex items-center gap-1.5"
+            >
+              <ImagePlus size={16} /> Set image
+            </button>
+          </div>
+        </div>
+      )}
+
+      {bulkImageOpen && (
+        <BulkImageModal
+          parts={allParts.filter((p) => selectedIds.has(p.id))}
+          onClose={() => setBulkImageOpen(false)}
+          onDone={(result) => {
+            const done = result.updated?.length || 0;
+            const failed = result.failed || [];
+            setBulkImageOpen(false);
+            exitSelectMode();
+            invalidateParts();
+            setAlertInfo(
+              failed.length
+                ? { type: "error", message: `Image added to ${done} part${done === 1 ? "" : "s"}; failed for ${failed.join(", ")}. Try those again.` }
+                : { type: "success", message: `Image added to ${done} part${done === 1 ? "" : "s"}.` }
+            );
+          }}
+        />
+      )}
+
       {orderPart && (
         <AddToOrderModal
           part={orderPart}
@@ -1680,6 +1902,19 @@ const InventoryPage = () => {
           </div>
         )}
 
+        {/* Select: pick several parts to give them one image. */}
+        <button
+          onClick={() => (selectMode ? exitSelectMode() : setSelectMode(true))}
+          className={`px-4 py-1.5 rounded-full text-sm font-bold border transition-colors flex items-center gap-1 ${
+            selectMode
+              ? "bg-gray-300 text-gray-900 border-gray-300"
+              : "bg-gray-100 text-gray-700 border-gray-200 hover:bg-gray-200"
+          }`}
+          title="Pick several parts to give them the same image"
+        >
+          <CheckSquare size={14} /> {selectMode ? "Done selecting" : "Select"}
+        </button>
+
         {/* Download Report Button - visible when filtering by stock status */}
         {showDownloadButton && parts.length > 0 && (
           <button
@@ -1711,18 +1946,34 @@ const InventoryPage = () => {
             displayParts.map(({ part, compatibleWith }) => (
               <div
                 key={part.id}
-                className={`bg-white border rounded-lg shadow-sm hover:shadow-lg transition-all duration-300 overflow-hidden flex flex-col relative group select-none cursor-pointer ${compatibleWith ? "border-violet-300 ring-1 ring-violet-200" : "border-gray-200"}`}
+                className={`bg-white border rounded-lg shadow-sm hover:shadow-lg transition-all duration-300 overflow-hidden flex flex-col relative group select-none cursor-pointer ${
+                  selectMode && selectedIds.has(part.id)
+                    ? "border-red-300 ring-1 ring-red-200 shadow-md"
+                    : compatibleWith ? "border-violet-300 ring-1 ring-violet-200" : "border-gray-200"
+                }`}
                 onContextMenu={(e) => { e.preventDefault(); }} // Prevent mobile context menu on long press
-                onMouseDown={() => startPress(part)}
+                onMouseDown={() => !selectMode && startPress(part)}
                 onMouseUp={endPress}
                 onMouseLeave={endPress}
-                onTouchStart={() => startPress(part)}
+                onTouchStart={() => !selectMode && startPress(part)}
                 onTouchEnd={endPress}
                 onTouchMove={endPress}
-                onClick={endPress}
+                onClick={() => {
+                  endPress();
+                  if (selectMode) toggleSelected(part.id);
+                }}
               >
+                {selectMode && (
+                  <div
+                    className={`absolute top-2.5 left-2.5 z-20 w-5 h-5 rounded-md border flex items-center justify-center transition-colors ${
+                      selectedIds.has(part.id) ? "bg-red-600 border-red-600 text-white" : "bg-white/90 border-gray-300"
+                    }`}
+                  >
+                    {selectedIds.has(part.id) && <Check size={14} strokeWidth={3} />}
+                  </div>
+                )}
                 {/* --- Action Buttons (Visible on Hover for Desktop, Always for Mobile if needed, but keeping clean for now) --- */}
-                <div className="absolute top-2 right-2 flex gap-1 z-10 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity">
+                <div className={`absolute top-2 right-2 flex gap-1 z-10 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity ${selectMode ? "hidden" : ""}`}>
                   <button
                     onClick={(e) => { e.stopPropagation(); setOrderPart(part); }}
                     onMouseDown={(e) => { e.stopPropagation(); endPress(); }}

@@ -3736,7 +3736,17 @@ const POSPage = () => {
     </>
   ) : (
     <div className="flex flex-col h-[calc(100vh-64px)] bg-gray-100 overflow-hidden relative">
-      <PartDetailsModal part={selectedPart} onClose={() => setSelectedPart(null)} />
+      <PartDetailsModal
+        part={selectedPart}
+        onClose={() => setSelectedPart(null)}
+        // Carts are kept on the server, so leaving POS loses nothing; the
+        // breadcrumbs on Inventory lead straight back.
+        onViewInInventory={(part) =>
+          navigate("/inventory", {
+            state: { search: part.part_number || part.name, from: { label: "POS", path: "/pos" }, crumb: part.name },
+          })
+        }
+      />
       {alternativesPart && (
         <AlternativesModal
           part={alternativesPart}

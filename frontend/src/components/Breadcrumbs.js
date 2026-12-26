@@ -3,7 +3,12 @@ import { Link, useLocation } from "react-router-dom";
 import { ChevronRight, Home } from "lucide-react";
 import { NAV_ITEMS, MORE_ITEMS } from "./Navbar";
 
-// Where you are, under the navbar: Home › Estimates › Edit.
+// Where you are, under the navbar — only when that says more than the navbar
+// already does. Shown in two cases:
+//  1. a page reached from another one, e.g. Home › Sales › Customers › <name>;
+//  2. a page inside a document builder, e.g. Home › Estimates › Edit estimate.
+// A plain section page ("Home › Inventory") gets nothing: the navbar highlight
+// and the page heading already say it.
 // A page opened from another one (e.g. a customer long-pressed in Sales
 // History) gets navigation state { from: { label, path }, crumb } and reads
 // Home › Sales › Customers › <crumb>, so the way back is one click.
@@ -24,6 +29,8 @@ const Breadcrumbs = () => {
   if (!section) return null;
 
   const from = state?.from?.path && state.from.path !== section.path ? state.from : null;
+  if (!from && !second) return null;
+
   const crumbs = [
     { label: "Home", to: "/" },
     ...(from ? [{ label: from.label, to: from.path }] : []),

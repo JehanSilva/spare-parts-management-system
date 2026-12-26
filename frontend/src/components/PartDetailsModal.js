@@ -19,8 +19,7 @@ import {
   PackagePlus,
   Wallet,
   Link2,
-  Search,
-} from "lucide-react";
+  Search, ExternalLink } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import {
   fetchRestockHistory,
@@ -649,7 +648,7 @@ const PartDetailsModal = (props) => {
   return <PartDetailsView {...props} part={openedPart || props.part} onOpenPart={setOpenedPart} />;
 };
 
-const PartDetailsView = ({ part, onClose, onPartUpdated, onRestock, onOpenPart }) => {
+const PartDetailsView = ({ part, onClose, onPartUpdated, onRestock, onOpenPart, onViewInInventory }) => {
   const navigate = useNavigate();
   const pressTimer = useRef(null);
   const isLongPress = useRef(false);
@@ -776,6 +775,16 @@ const PartDetailsView = ({ part, onClose, onPartUpdated, onRestock, onOpenPart }
             <Package size={20} /> Part Details
           </h3>
           <div className="flex items-center gap-2">
+            {/* POS: jump to this part on the Inventory page. */}
+            {onViewInInventory && (
+              <button
+                onClick={() => { onClose(); onViewInInventory(part); }}
+                className="flex items-center gap-1.5 bg-white/20 hover:bg-white/30 text-white text-xs font-bold px-3 py-1.5 rounded-lg border border-white/30 transition-colors"
+                title="Open this part on the Inventory page"
+              >
+                <ExternalLink size={14} /> View in Inventory
+              </button>
+            )}
             {onRestock && (
               <button
                 onClick={() => { onClose(); onRestock(part); }}

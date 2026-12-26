@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState, useRef } from "react";
+import { useLocation } from "react-router-dom";
 import {
   Search,
   Plus,
@@ -1201,7 +1202,17 @@ const InventoryPage = () => {
   const [restockInitialPart, setRestockInitialPart] = useState(null);
 
   // ── Filter States ────────────────────────────────────────────────────────
-  const [searchTerm, setSearchTerm] = useState("");
+  // Opened from elsewhere (POS → View in Inventory) with a part to show.
+  const location = useLocation();
+  const [searchTerm, setSearchTerm] = useState(location.state?.search || "");
+  const firstVisit = useRef(true);
+  useEffect(() => {
+    if (firstVisit.current) {
+      firstVisit.current = false;
+      return;
+    }
+    setSearchTerm(location.state?.search || "");
+  }, [location.key]); // eslint-disable-line react-hooks/exhaustive-deps
   const [selectedBrand, setSelectedBrand] = useState("");
   const [selectedSupplier, setSelectedSupplier] = useState("");
   const [suppliers, setSuppliers] = useState([]);

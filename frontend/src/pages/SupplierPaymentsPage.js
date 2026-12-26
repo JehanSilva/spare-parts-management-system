@@ -26,6 +26,7 @@ import {
   ChevronUp,
   Check,
   Banknote,
+  Download,
 } from "lucide-react";
 import {
   fetchSuppliers,
@@ -48,6 +49,7 @@ import {
   deleteChequeBook,
 } from "../services/api";
 import AlertComponent from "../components/AlertComponent";
+import logo from "../assets/logo.png";
 import ConfirmModal from "../components/ConfirmModal";
 import { apiErrorMessage } from "../components/apiErrorMessage";
 import SupplierSelect from "../components/forms/SupplierSelect";
@@ -1812,6 +1814,290 @@ const ChequeBatchModal = ({ suppliers, banks, books, invoices, allCheques, defau
   );
 };
 
+// --- Upcoming cheques report (PDF via the print dialog) ---
+// Cheques still to clear, by the day the bank clears them (clearingDay), and
+// how much each account needs by each of those days. Bounced cheques with no
+// new date have no clearing day; they're listed apart so they aren't missed.
+const escapeHtml = (v) =>
+  String(v ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
+const longDay = (iso) =>
+  new Date(`${iso}T00:00:00`).toLocaleDateString("en-GB", { weekday: "short", day: "2-digit", month: "short", year: "numeric" });
+const sumAmounts = (list) => list.reduce((n, c) => n + (parseFloat(c.amount) || 0), 0);
+
+const chequesToClear = (cheques, supplierId) =>
+  cheques.filter(
+    (c) =>
+      c.status === "PENDING" &&
+      c.method !== "CASH" &&
+      (!supplierId || String(c.supplier) === String(supplierId))
+  );
+// Marked "not cleared" with no date to try again: waits for a manual clear.
+const isUnscheduled = (c) => chequeState(c) === "NOT_CLEARED" && !c.retry_clear_date;
+
+const buildChequeReport = ({ from, to, cheques, supplierName }) => {
+  const scheduled = cheques
+    .filter((c) => !isUnscheduled(c))
+    .filter((c) => clearingDay(c) >= from && clearingDay(c) <= to)
+    .sort((a, b) => clearingDay(a).localeCompare(clearingDay(b)) || String(a.cheque_number).localeCompare(String(b.cheque_number)));
+  const unscheduled = cheques.filter(isUnscheduled);
+  const total = sumAmounts(scheduled);
+  const days = [...new Set(scheduled.map(clearingDay))];
+  const dayTotals = days.map((d) => ({ day: d, items: scheduled.filter((c) => clearingDay(c) === d) }));
+  const biggest = dayTotals.reduce((best, d) => (!best || sumAmounts(d.items) > sumAmounts(best.items) ? d : best), null);
+  const accounts = [...new Set(scheduled.map((c) => c.bank || "Account not set"))];
+
+  // "Money needed" — per account, one row per clearing day with a running total.
+  const neededTables = accounts
+    .map((acct) => {
+      let running = 0;
+      const rows = days
+        .map((d) => {
+          const items = scheduled.filter((c) => clearingDay(c) === d && (c.bank || "Account not set") === acct);
+          if (!items.length) return "";
+          const amt = sumAmounts(items);
+          running += amt;
+          return `<tr>
+            <td class="day"><strong>${escapeHtml(longDay(d))}</strong></td>
+            <td class="c">${items.length}</td>
+            <td class="r">${escapeHtml(formatLKR(amt))}</td>
+            <td class="r"><strong>${escapeHtml(formatLKR(running))}</strong></td>
+            <td class="hint">Keep <span class="need">${escapeHtml(formatLKR(amt))}</span> in the account by the morning of ${escapeHtml(longDay(d))}</td>
+          </tr>`;
+        })
+        .join("");
+      return `${accounts.length > 1 ? `<h4>${escapeHtml(acct)}</h4>` : ""}
+        <table>
+          <thead><tr><th>Clearing day</th><th class="c">Cheques</th><th class="r">Clearing that day</th><th class="r">Running total</th><th>Money needed</th></tr></thead>
+          <tbody>${rows}</tbody>
+          <tfoot><tr><td colspan="2">Total${accounts.length > 1 ? ` · ${escapeHtml(acct)}` : ""}</td><td class="r">${escapeHtml(formatLKR(running))}</td><td colspan="2"></td></tr></tfoot>
+        </table>`;
+    })
+    .join("");
+
+  const chequeRow = (c) => `<tr>
+      <td class="mono">#${escapeHtml(c.cheque_number)}</td>
+      <td>${escapeHtml(c.supplier_name)}</td>
+      <td class="day">${escapeHtml(formatDate(c.cheque_date))}</td>
+      <td>${escapeHtml(c.bank || "—")}</td>
+      <td class="r">${escapeHtml(formatLKR(c.amount))}${c.retry_clear_date ? ' <span class="tag">retry</span>' : ""}</td>
+    </tr>`;
+  const details = dayTotals
+    .map(
+      ({ day, items }) => `<tr class="group"><td colspan="4">Clears ${escapeHtml(longDay(day))}</td><td class="r">${escapeHtml(formatLKR(sumAmounts(items)))}</td></tr>
+        ${items.map((c) => chequeRow(c)).join("")}`
+    )
+    .join("");
+
+  const title = `Cheque schedule ${from} to ${to}`;
+  // The report opens in a blank window, so the logo needs a full address.
+  const logoUrl = new URL(logo, window.location.href).href;
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${escapeHtml(title)}</title>
+  <style>
+    @page { size: A4; margin: 14mm; }
+    * { box-sizing: border-box; }
+    body { font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif; color: #111827; font-size: 11px; margin: 0; }
+    .head { display: flex; justify-content: space-between; align-items: flex-start; gap: 24px; border-bottom: 2px solid #dc2626; padding-bottom: 10px; margin-bottom: 14px; }
+    .brand { display: flex; align-items: center; gap: 12px; color: #374151; line-height: 1.6; font-size: 10px; }
+    .brand img { width: 92px; height: auto; }
+    .brand .biz { font-weight: 700; color: #111827; font-size: 12px; }
+    .meta { text-align: right; color: #4b5563; }
+    .meta .title { font-size: 21px; font-weight: 800; color: #111827; letter-spacing: -0.01em; line-height: 1; }
+    .meta .period { font-size: 12.5px; font-weight: 600; color: #1f2937; margin-top: 6px; }
+    .meta .sub { font-size: 9.5px; color: #6b7280; margin-top: 3px; }
+    .cards { display: flex; gap: 8px; margin-bottom: 14px; }
+    .card { flex: 1; border: 1px solid #e5e7eb; border-radius: 6px; padding: 8px 12px; }
+    .card .k { font-size: 8.5px; text-transform: uppercase; letter-spacing: .06em; color: #6b7280; font-weight: 700; }
+    .card .v { font-size: 15px; font-weight: 900; margin-top: 2px; }
+    .card.hl .v { color: #b91c1c; }
+    .card .s { color: #6b7280; font-size: 9px; margin-top: 1px; }
+    h3 { font-size: 11.5px; margin: 18px 0 8px; text-transform: uppercase; letter-spacing: .06em; color: #111827; border-bottom: 1px solid #d1d5db; padding-bottom: 4px; }
+    h4 { font-size: 11px; margin: 10px 0 4px; }
+    table { width: 100%; border-collapse: collapse; margin-bottom: 6px; }
+    th { text-align: left; font-size: 9px; text-transform: uppercase; letter-spacing: .04em; color: #6b7280; border-bottom: 1px solid #d1d5db; padding: 5px 6px; }
+    td { padding: 5px 6px; border-bottom: 1px solid #f3f4f6; vertical-align: top; }
+    .day { white-space: nowrap; }
+    .need { color: #b91c1c; font-weight: 800; }
+    tr { break-inside: avoid; }
+    thead { display: table-header-group; }
+    tfoot td { font-weight: 800; border-top: 1.5px solid #111827; border-bottom: none; }
+    .r { text-align: right; white-space: nowrap; } .c { text-align: center; }
+    .mono { font-family: ui-monospace, Menlo, monospace; }
+    .hint { color: #4b5563; }
+    .group td { background: #f9fafb; font-weight: 700; border-top: 1px solid #e5e7eb; }
+    .tag { font-size: 8px; font-weight: 700; color: #92400e; background: #fef3c7; border-radius: 4px; padding: 1px 4px; }
+    .warn { border: 1px solid #fcd34d; background: #fffbeb; border-radius: 8px; padding: 6px 10px; margin-top: 14px; }
+    .empty { color: #6b7280; padding: 10px 0; }
+    .foot { margin-top: 16px; color: #6b7280; font-size: 9px; border-top: 1px solid #e5e7eb; padding-top: 6px; }
+  </style></head><body>
+    <div class="head">
+      <div class="brand">
+        <img src="${escapeHtml(logoUrl)}" alt="NSS Auto Engineers" />
+        <div>
+          <div class="biz">NSS Auto Engineers</div>
+          <div>No. 272 Thudella, Ja-ela, Sri Lanka</div>
+          <div>+94 71 618 8187</div>
+        </div>
+      </div>
+      <div class="meta">
+        <div class="title">Cheque Clearing Schedule</div>
+        <div class="period">${escapeHtml(longDay(from))} – ${escapeHtml(longDay(to))}</div>
+        <div class="sub">By clearing date${supplierName ? ` · Supplier: <strong>${escapeHtml(supplierName)}</strong>` : ""}</div>
+        <div class="sub">Generated ${escapeHtml(shopNowLocal().toLocaleString("en-GB", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }))}</div>
+      </div>
+    </div>
+
+    <div class="cards">
+      <div class="card hl"><div class="k">Total to clear</div><div class="v">${escapeHtml(formatLKR(total))}</div><div class="s">${scheduled.length} cheque${scheduled.length === 1 ? "" : "s"}</div></div>
+      <div class="card"><div class="k">Clearing days</div><div class="v">${days.length}</div><div class="s">${days.length ? `first ${escapeHtml(longDay(days[0]))}` : "none in range"}</div></div>
+      <div class="card"><div class="k">Biggest day</div><div class="v">${biggest ? escapeHtml(formatLKR(sumAmounts(biggest.items))) : "—"}</div><div class="s">${biggest ? escapeHtml(longDay(biggest.day)) : ""}</div></div>
+    </div>
+
+    <h3>Money needed in the account</h3>
+    ${scheduled.length ? neededTables : `<p class="empty">No cheques clear in this period.</p>`}
+
+    ${scheduled.length ? `<h3>Cheque details</h3>
+    <table>
+      <thead><tr><th>Cheque</th><th>Supplier</th><th>Cheque date</th><th>Account</th><th class="r">Amount</th></tr></thead>
+      <tbody>${details}</tbody>
+      <tfoot><tr><td colspan="4">Total</td><td class="r">${escapeHtml(formatLKR(total))}</td></tr></tfoot>
+    </table>` : ""}
+
+    ${unscheduled.length ? `<div class="warn">
+      <h3 style="margin-top:2px">Not scheduled — waiting to be cleared by hand</h3>
+      <p style="margin:0 0 6px">Marked "not cleared" with no new date. They'll go through whenever they're presented again: ${escapeHtml(formatLKR(sumAmounts(unscheduled)))} in all.</p>
+      <table><thead><tr><th>Cheque</th><th>Supplier</th><th>Cheque date</th><th>Account</th><th class="r">Amount</th></tr></thead>
+      <tbody>${unscheduled.map((c) => chequeRow(c)).join("")}</tbody></table>
+    </div>` : ""}
+
+    <div class="foot">NSS Auto Engineers · Cheque clearing schedule · A cheque clears on the next banking day after its cheque date — weekends and the bank holidays (Poya, public, mercantile) in Employees → Holidays are skipped. Cheques marked "not cleared" with a new date clear on that date. Cleared, cancelled and cash payments are left out.</div>
+  </body></html>`;
+};
+
+const ChequeReportModal = ({ cheques, supplierId, supplierName, onClose, onError }) => {
+  const today = localISO();
+  const [from, setFrom] = useState(today);
+  const [to, setTo] = useState(addDays(today, 30));
+  const pool = useMemo(() => chequesToClear(cheques, supplierId), [cheques, supplierId]);
+  const inRange = pool.filter((c) => !isUnscheduled(c) && clearingDay(c) >= from && clearingDay(c) <= to);
+  const unscheduledCount = pool.filter(isUnscheduled).length;
+  const valid = from && to && from <= to;
+
+  const monthBounds = (offset) => {
+    const d = shopNowLocal();
+    const start = new Date(d.getFullYear(), d.getMonth() + offset, 1);
+    const end = new Date(d.getFullYear(), d.getMonth() + offset + 1, 0);
+    return [offset === 0 ? today : localISO(start), localISO(end)];
+  };
+  const presets = [
+    { label: "This week", range: [today, addDays(today, 6)] },
+    { label: "Next 14 days", range: [today, addDays(today, 13)] },
+    { label: "This month", range: monthBounds(0) },
+    { label: "Next month", range: monthBounds(1) },
+  ];
+
+  // Printed from a hidden frame in this page, so no extra tab or window opens.
+  // The page's title is swapped while the dialog is up, because Save as PDF
+  // names the file after it.
+  const download = () => {
+    if (!valid) return;
+    const html = buildChequeReport({ from, to, cheques: pool, supplierName });
+    const frame = document.createElement("iframe");
+    frame.setAttribute("aria-hidden", "true");
+    frame.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden;";
+    document.body.appendChild(frame);
+    const pageTitle = document.title;
+    let done = false;
+    const cleanup = () => {
+      if (done) return;
+      done = true;
+      document.title = pageTitle;
+      setTimeout(() => frame.remove(), 500);
+    };
+    frame.onload = () => {
+      const win = frame.contentWindow;
+      if (!win) {
+        cleanup();
+        return onError("Couldn't prepare the report. Try again.");
+      }
+      document.title = `Cheque schedule ${from} to ${to}`;
+      win.addEventListener("afterprint", cleanup, { once: true });
+      win.focus();
+      win.print();
+      // Fallback in case a browser never fires afterprint for a frame.
+      setTimeout(cleanup, 60000);
+    };
+    frame.srcdoc = html;
+    onClose();
+  };
+
+  return (
+    <div className="fixed inset-0 z-[10000] flex items-center justify-center p-4 bg-black/40 backdrop-blur-sm" onClick={onClose}>
+      <div onClick={(e) => e.stopPropagation()} className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden">
+        <div className="p-4 border-b border-gray-100 flex items-center gap-3">
+          <div className="p-2 rounded-full bg-red-50 text-red-700"><Download size={18} /></div>
+          <div className="min-w-0">
+            <h3 className="font-bold text-gray-900">Upcoming cheques report</h3>
+            <p className="text-xs text-gray-500">Clearing days and the money needed in the account by each.</p>
+          </div>
+          <button onClick={onClose} className="ml-auto text-gray-400 hover:text-gray-600"><XCircle size={20} /></button>
+        </div>
+        <div className="p-4 space-y-4">
+          <div>
+            <p className="text-xs font-bold text-gray-600 mb-1.5">Clearing between</p>
+            <div className="flex items-center gap-2">
+              <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} className="flex-1 px-3 py-2 rounded-xl border border-gray-300 text-sm" />
+              <span className="text-gray-400 text-sm">to</span>
+              <input type="date" value={to} min={from} onChange={(e) => setTo(e.target.value)} className="flex-1 px-3 py-2 rounded-xl border border-gray-300 text-sm" />
+            </div>
+            <div className="flex flex-wrap gap-1.5 mt-2">
+              {presets.map((p) => {
+                const active = p.range[0] === from && p.range[1] === to;
+                return (
+                  <button
+                    key={p.label}
+                    type="button"
+                    onClick={() => { setFrom(p.range[0]); setTo(p.range[1]); }}
+                    className={`px-3 py-1 rounded-full text-xs font-bold border ${active ? "bg-red-700 text-white border-red-700" : "bg-white text-gray-600 border-gray-300 hover:bg-gray-50"}`}
+                  >
+                    {p.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="rounded-xl bg-gray-50 border border-gray-200 p-3 text-sm">
+            {supplierName && <p className="text-xs text-gray-500 mb-1">Supplier: <span className="font-semibold text-gray-700">{supplierName}</span></p>}
+            {valid ? (
+              <p className="text-gray-800">
+                <span className="font-bold">{inRange.length}</span> cheque{inRange.length === 1 ? "" : "s"} ·{" "}
+                <span className="font-bold">{formatLKR(sumAmounts(inRange))}</span> clearing in this period
+              </p>
+            ) : (
+              <p className="text-red-600 font-semibold">The start date must be on or before the end date.</p>
+            )}
+            {unscheduledCount > 0 && (
+              <p className="text-xs text-amber-700 mt-1">
+                + {unscheduledCount} not-cleared cheque{unscheduledCount === 1 ? "" : "s"} with no new date, listed separately.
+              </p>
+            )}
+          </div>
+        </div>
+        <div className="px-4 pb-4 flex gap-2">
+          <button onClick={onClose} className="px-4 py-2.5 rounded-xl font-bold text-gray-600 bg-gray-100 hover:bg-gray-200">Cancel</button>
+          <button
+            onClick={download}
+            disabled={!valid}
+            className="flex-1 py-2.5 rounded-xl font-bold text-white bg-red-700 hover:bg-red-800 disabled:opacity-50 flex items-center justify-center gap-2"
+          >
+            <Download size={16} /> Download PDF
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 // --- Cheque book modal (a book received for a bank account) ---
 
 const ChequeBookModal = ({ book, banks, onClose, onSaved, onError }) => {
@@ -1969,6 +2255,7 @@ const SupplierPaymentsPage = () => {
   const [chequeStatus, setChequeStatus] = useState("");
   const [expanded, setExpanded] = useState({});
   const [invoiceModal, setInvoiceModal] = useState(null); // { invoice } | null
+  const [chequeReportOpen, setChequeReportOpen] = useState(false);
   const [chequeModal, setChequeModal] = useState(null); // { cheque } to edit, or { invoiceId, supplier, date } for new
   const [cashInvoice, setCashInvoice] = useState(null); // invoice being paid in cash
   const [calMonth, setCalMonth] = useState(() => localISO().slice(0, 7));
@@ -2289,6 +2576,15 @@ const SupplierPaymentsPage = () => {
               <option value="">All</option>
             </select>
           )}
+          {(tab === "cheques" || tab === "calendar") && (
+            <button
+              onClick={() => setChequeReportOpen(true)}
+              className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-gray-300 text-sm font-semibold text-gray-700 bg-white hover:bg-gray-50 whitespace-nowrap"
+              title="Download a PDF of cheques clearing in a date range"
+            >
+              <Download size={15} /> Download report
+            </button>
+          )}
           {tab === "cheques" && (
             <select value={chequeStatus} onChange={(e) => setChequeStatus(e.target.value)} className="px-3 py-2 rounded-xl border border-gray-300 text-sm bg-white">
               <option value="">All statuses</option>
@@ -2299,6 +2595,16 @@ const SupplierPaymentsPage = () => {
             </select>
           )}
         </div>
+
+        {chequeReportOpen && (
+          <ChequeReportModal
+            cheques={cheques}
+            supplierId={supplierFilter}
+            supplierName={filterSupplierName}
+            onClose={() => setChequeReportOpen(false)}
+            onError={showError}
+          />
+        )}
 
         {filterSupplierName && tab !== "owed" && tab !== "books" && (
           <p className="mb-3 text-sm text-gray-600">

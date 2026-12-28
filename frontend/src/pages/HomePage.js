@@ -100,12 +100,17 @@ const UpcomingCheques = () => {
   const todays = live.filter((c) => String(c.cheque_date) === today);
   const todaysClearDay = todays.length ? clearDayOf(todays[0]) : null;
 
-  // Money still to leave the account: unpaid cheques (not cash, not already
-  // cleared), by the day they clear. One that bounced with no new date waits
-  // to be cleared by hand, so it isn't scheduled here.
-  const pending = live.filter(
-    (c) => c.method !== "CASH" && c.status === "PENDING" && clearDayOf(c) >= today
-  );
+  // Cheques leaving the account from today on, by the day they clear.
+  // The server marks a cheque CLEARED on its clearing day, so today's are
+  // already "cleared" by the time anyone looks; they still count today.
+  // Later days are cheques still pending. One that bounced with no new date
+  // has a clearing day in the past and waits to be cleared by hand.
+  const pending = live.filter((c) => {
+    if (c.method === "CASH") return false;
+    const day = clearDayOf(c);
+    if (day === today) return c.status === "PENDING" || c.status === "CLEARED";
+    return day > today && c.status === "PENDING";
+  });
   // The next day anything clears — today on a banking day, Monday over a weekend.
   const nextClearDay = pending.reduce((min, c) => {
     const d = clearDayOf(c);

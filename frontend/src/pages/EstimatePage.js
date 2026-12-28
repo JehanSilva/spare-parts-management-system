@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback } from "react";
+import { documentFileName, printWithTitle } from "../components/billingVehicle";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import EstimateDocument, {
   ESTIMATE_SECTIONS,
@@ -716,8 +717,16 @@ const EstimatePage = () => {
     const record = await handleSave();
     if (!record) return;
     // Plain window.print() + print:/print:hidden classes, matching how the POS
-    // and Sales History pages print their documents.
-    window.print();
+    // and Sales History pages print their documents. The title names the PDF:
+    // "KT-8352 Perodua Viva - Estimate EST-0002" (or "Supplementary Estimate").
+    const vehicle = [record.vehicle_number, record.make_model].filter(Boolean).join(" ");
+    printWithTitle(
+      documentFileName(
+        vehicle || record.owner_name || record.client_name,
+        record.parent ? "Supplementary Estimate" : "Estimate",
+        record.estimate_number
+      )
+    );
   };
 
   const handleReset = () => {

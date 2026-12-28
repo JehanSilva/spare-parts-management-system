@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { documentFileName, printWithTitle } from "../components/billingVehicle";
 import { Link } from "react-router-dom";
 import {
   ShoppingCart,
@@ -493,7 +494,10 @@ const PurchaseOrdersPage = () => {
 
   // Print once the chosen order has rendered into the hidden print copy.
   useEffect(() => {
-    if (printJob) window.print();
+    // Save as PDF names the file after the page title: "SSA Parts - Purchase Order PO-0005".
+    if (printJob) {
+      printWithTitle(documentFileName(printJob.po.supplier_name || "Supplier", "Purchase Order", printJob.po.po_number));
+    }
   }, [printJob]);
 
   const replaceOrder = (updated) =>

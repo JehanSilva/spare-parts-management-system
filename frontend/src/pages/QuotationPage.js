@@ -35,7 +35,7 @@ import QuotationDocument, { QUOTATION_STATUS, quotationLineTotal } from "../comp
 import CustomerLinkPicker from "../components/CustomerLinkPicker";
 import { customerDisplayName } from "../components/customerName";
 import { caseOnChange, sentenceCase, titleCaseName } from "../components/titleCase";
-import { printWithTitle } from "../components/billingVehicle";
+import { documentFileName, printWithTitle } from "../components/billingVehicle";
 import AlertComponent from "../components/AlertComponent";
 import ConfirmModal from "../components/ConfirmModal";
 import LeavePrompt from "../components/LeavePrompt";
@@ -597,7 +597,9 @@ const QuotationPage = () => {
         savedRef.current = fingerprint({ ...qRef.current, status: "SENT" });
       }
     }
-    setTimeout(() => printWithTitle(`Quotation ${record.quotation_number} - ${record.customer_name || "Customer"}`), 50);
+    // "Mr. Perera - Quotation QT-0007": who it's for first, like the invoices.
+    const who = record.customer_name || [record.vehicle_number, record.make_model].filter(Boolean).join(" ") || "Customer";
+    setTimeout(() => printWithTitle(documentFileName(who, "Quotation", record.quotation_number)), 50);
   };
 
   const shareWhatsApp = async () => {

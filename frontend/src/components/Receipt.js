@@ -202,15 +202,25 @@ const Receipt = forwardRef(({ sale, cartItems }, ref) => {
           <span>TOTAL:</span>
           <span>{formatLKR(grandTotal)}</span>
         </div>
-        {sale && sale.payment_status === "PARTIAL" && (
+        {sale && (sale.payment_status === "PARTIAL" || parseFloat(sale.written_off || 0) > 0) && (
           <>
             <div className="flex justify-between text-sm font-bold">
-              <span>Paid Now:</span>
+              <span>{sale.payment_status === "PARTIAL" ? "Paid Now:" : "Paid:"}</span>
               <span>{formatLKR(sale.amount_paid)}</span>
             </div>
+            {parseFloat(sale.written_off || 0) > 0 && (
+              <div className="flex justify-between text-sm font-bold">
+                <span>Written off:</span>
+                <span>- {formatLKR(sale.written_off)}</span>
+              </div>
+            )}
             <div className="flex justify-between text-sm font-bold">
               <span>Balance Due:</span>
-              <span>{formatLKR(parseFloat(sale.total_amount) - parseFloat(sale.amount_paid || 0))}</span>
+              <span>
+                {formatLKR(
+                  Math.max(parseFloat(sale.total_amount) - parseFloat(sale.amount_paid || 0) - parseFloat(sale.written_off || 0), 0)
+                )}
+              </span>
             </div>
           </>
         )}

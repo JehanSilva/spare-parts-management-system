@@ -58,6 +58,20 @@ export const billingFileName = (sale, documentLabel = "Invoice") => {
 };
 
 /**
+ * File name for a printed document, in the same shape as billingFileName:
+ * "<who it's for> - <Document> <number>", e.g. "KT-8352 Perodua Viva -
+ * Estimate EST-0002" or "SSA Parts - Purchase Order PO-0005". Characters a
+ * file name can't hold are dropped.
+ */
+export const documentFileName = (who, documentLabel, number) =>
+  [String(who || "").trim(), `${documentLabel} ${number || ""}`.trim()]
+    .filter(Boolean)
+    .join(" - ")
+    .replace(/[\\/:*?"<>|]+/g, "-")
+    .replace(/\s+/g, " ")
+    .trim();
+
+/**
  * window.print() with the page title set to `title`, which browsers use as
  * the suggested file name for "Save as PDF". The old title comes back once
  * the dialog closes (or after a fallback delay where afterprint isn't fired).

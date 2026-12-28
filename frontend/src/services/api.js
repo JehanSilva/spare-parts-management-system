@@ -192,6 +192,12 @@ export const reverseSale = async (id) =>
 // payment: { payment_method, payment_reference?, cheque_number?, cheque_bank?, cheque_date? }
 export const markSaleAsPaid = async (id, amount, payment = {}) =>
   (await API.post(`/sales/${id}/mark-paid/`, { ...(amount != null ? { amount } : {}), ...payment })).data;
+// Take some or all of a credit sale's balance off with no money received.
+// { amount? (whole balance if left out), reason: DISPUTE|BAD_DEBT|GOODWILL|OTHER, note }
+export const writeOffSale = async (id, { amount, reason, note } = {}) =>
+  (await API.post(`/sales/${id}/write-off/`, { ...(amount != null ? { amount } : {}), reason, note })).data;
+export const undoSaleWriteOff = async (saleId, entryId) =>
+  (await API.delete(`/sales/${saleId}/write-off/${entryId}/`)).data;
 // Past repair/labour charges, grouped by description — powers the price-recall
 // dropdown in the POS "Add Repair / Labor" modal. Pass the cart's plate to have
 // that vehicle's own bills floated to the top of each suggestion.

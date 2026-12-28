@@ -187,7 +187,7 @@ export const DailyReportDocument = ({ r }) => {
         />
         <Kpi label="Cost of parts sold" value={money(r.total_investment)} sub={`${plural(r.units_sold, "part unit")} sold`} />
         <Kpi label="Collected" value={money(r.collected)} sub={r.today_sales_count ? (owed > 0 ? "Part of today's sales" : "All of today's sales") : "—"} />
-        <Kpi label="Still owed" value={money(owed)} tone={owed > 0 ? "text-red-700" : "text-gray-900"} sub={owed > 0 ? "Credit & partial sales" : "Nothing outstanding"} />
+        <Kpi label="Still owed" value={money(owed)} tone={owed > 0 ? "text-red-700" : "text-gray-900"} sub={`${owed > 0 ? "Credit & partial sales" : "Nothing outstanding"}${num(r.written_off_today) > 0 ? ` · ${money(r.written_off_today)} written off today` : ""}`} />
       </div>
 
       <div className="grid grid-cols-2 gap-5">
@@ -343,7 +343,12 @@ export const MonthlyReportDocument = ({ r, monthLabel, today }) => {
   const profit = num(r.today_profit);
   const afterSalaries = num(r.profit_after_salaries);
   const hasCheques = num(r.cheque_cost) > 0;
-  const bottomLine = hasCheques ? num(r.profit_after_cheques) : afterSalaries;
+  const hasWriteOffs = num(r.written_off) > 0;
+  const bottomLine = hasWriteOffs ? num(r.profit_after_write_offs) : hasCheques ? num(r.profit_after_cheques) : afterSalaries;
+  // "Profit after salaries", "… salaries & cheques", "… salaries, cheques & write-offs".
+  const deducted = ["salaries", hasCheques && "cheques", hasWriteOffs && "write-offs"].filter(Boolean);
+  const bottomLabel = `Profit after ${deducted.length > 1 ? `${deducted.slice(0, -1).join(", ")} & ${deducted[deducted.length - 1]}` : deducted[0]}`;
+  const bottomMargin = hasWriteOffs ? r.profit_after_write_offs_margin : hasCheques ? r.profit_after_cheques_margin : r.profit_after_salaries_margin;
   // Only days that traded are listed; the quiet ones are counted underneath,
   // so a slow month doesn't print a page of dashes.
   const elapsed = (r.daily || []).filter((d) => d.date <= today);
@@ -380,10 +385,10 @@ export const MonthlyReportDocument = ({ r, monthLabel, today }) => {
         <Kpi label="Cost of parts sold" value={money(r.total_investment)} sub={`${plural(r.units_sold, "part unit")} sold`} />
         <Kpi label="Collected" value={money(r.collected)} tone="text-gray-900" sub={owed > 0 ? `${money(owed)} still owed` : "Nothing outstanding"} />
         <Kpi
-          label={hasCheques ? "Profit after salaries & cheques" : "Profit after salaries"}
+          label={bottomLabel}
           value={signedMoney(bottomLine)}
           tone={profitTone(bottomLine)}
-          sub={`${pct(hasCheques ? r.profit_after_cheques_margin : r.profit_after_salaries_margin)} of revenue`}
+          sub={`${pct(bottomMargin)} of revenue`}
         />
       </div>
 
@@ -410,6 +415,17 @@ export const MonthlyReportDocument = ({ r, monthLabel, today }) => {
                     note={`${money(r.cheque_cost)} due; ${money(r.cheques_from_parts_cost)} covered by cost of parts sold`}
                   />
                   <Line label="Profit after cheques" value={r.profit_after_cheques} strong tone={profitTone(r.profit_after_cheques)} />
+                </>
+              )}
+              {hasWriteOffs && (
+                <>
+                  <Line
+                    label="Customer balances written off"
+                    value={r.written_off}
+                    minus
+                    note={`${plural(r.written_off_count, "write-off")} this month (disputes / bad debts)`}
+                  />
+                  <Line label="Profit after write-offs" value={r.profit_after_write_offs} strong tone={profitTone(r.profit_after_write_offs)} />
                 </>
               )}
             </tbody>

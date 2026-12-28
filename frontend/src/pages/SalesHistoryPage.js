@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { paymentMethodText } from "../components/paymentMethod";
 import PaymentMethodPicker, { emptyPayment, paymentError, paymentPayload, pickMethodByKey } from "../components/PaymentMethodPicker";
 import { useNavigate } from "react-router-dom";
-import { fetchSales, fetchParts, updateSale, cancelSale, reverseSale, markSaleAsPaid } from "../services/api";
+import { fetchSales, fetchParts, updateSale, cancelSale, reverseSale, markSaleAsPaid, writeOffSale, undoSaleWriteOff } from "../services/api";
 import BillingDocument from "../components/BillingDocument";
 import { getVehicleInfo, billingFileName, printWithTitle } from "../components/billingVehicle";
 import WhatsAppShareFlow from "../components/WhatsAppShareFlow";
@@ -32,6 +32,7 @@ import {
   ChevronLeft,
   ChevronRight,
   X,
+  Eraser,
 } from "lucide-react";
 import { shopToday } from "../services/clock";
 
@@ -320,22 +321,45 @@ const ReverseSaleModal = ({ isOpen, sale, onClose, onConfirm, loading }) => {
   );
 };
 
+// --- What a sale still owes: total, less money received and anything written off ---
+const writtenOffOf = (sale) => parseFloat(sale?.written_off) || 0;
+const dueOf = (sale) =>
+  sale?.balance_due != null
+    ? parseFloat(sale.balance_due) || 0
+    : Math.max((parseFloat(sale?.total_amount) || 0) - (parseFloat(sale?.amount_paid) || 0) - writtenOffOf(sale), 0);
+
+const WRITE_OFF_REASONS = [
+  { key: "DISPUTE", label: "Dispute" },
+  { key: "BAD_DEBT", label: "Uncollectible" },
+  { key: "GOODWILL", label: "Goodwill" },
+  { key: "OTHER", label: "Other" },
+];
+const writeOffReasonText = (key) =>
+  key === "BAD_DEBT" ? "Uncollectible (bad debt)" : WRITE_OFF_REASONS.find((r) => r.key === key)?.label || "Written off";
+
 // --- Payments received on a sale: at checkout, then each Mark as Received ---
 // What was taken at checkout is amount_paid minus the later payments.
-const SalePaymentsBox = ({ sale, compact = false }) => {
-  const later = sale.payments || [];
+// Write-offs are listed with them (no money in) and can be undone.
+const SalePaymentsBox = ({ sale, compact = false, onUndoWriteOff }) => {
+  const entries = sale.payments || [];
+  const later = entries.filter((p) => p.kind !== "WRITE_OFF");
   const laterTotal = later.reduce((n, p) => n + (parseFloat(p.amount) || 0), 0);
   const atCheckout = Math.max((parseFloat(sale.amount_paid) || 0) - laterTotal, 0);
   const rows = [];
-  if (atCheckout > 0.005 && (paymentMethodText(sale) || later.length)) {
+  if (atCheckout > 0.005 && (paymentMethodText(sale) || entries.length)) {
     rows.push({ key: "checkout", when: "At checkout", amount: atCheckout, how: paymentMethodText(sale) || "Not recorded" });
   }
-  later.forEach((p) =>
+  entries.forEach((p) =>
     rows.push({
       key: p.id,
+      entry: p,
+      writeOff: p.kind === "WRITE_OFF",
       when: new Date(p.received_at).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }),
       amount: parseFloat(p.amount) || 0,
-      how: paymentMethodText(p) || "Not recorded",
+      how:
+        p.kind === "WRITE_OFF"
+          ? `Written off — ${writeOffReasonText(p.reason)}${p.note ? ` · ${p.note}` : ""}`
+          : paymentMethodText(p) || "Not recorded",
     })
   );
   if (!rows.length) return null;
@@ -345,14 +369,26 @@ const SalePaymentsBox = ({ sale, compact = false }) => {
   return (
     <div className={`bg-gray-50 text-gray-800 border border-gray-200 rounded-xl mb-4 w-full ${compact ? "p-3.5 text-xs" : "p-4 text-sm"}`}>
       <span className={`font-bold block uppercase tracking-wider text-gray-500 mb-1.5 ${compact ? "text-[10px]" : "text-xs"}`}>
-        {detailed ? "Payments Received" : "Paid By"}
+        {detailed ? (rows.some((r) => r.writeOff) ? "Payments & Adjustments" : "Payments Received") : "Paid By"}
       </span>
       <div className="space-y-1">
         {rows.map((r) => (
-          <div key={r.key} className="flex flex-wrap items-baseline gap-x-2">
-            {detailed && <span className="text-gray-500 w-24 shrink-0">{r.when}</span>}
-            {detailed && <span className="font-bold tabular-nums">{money(r.amount)}</span>}
+          <div key={r.key} className={`flex flex-wrap items-baseline gap-x-2 ${r.writeOff ? "text-amber-800" : ""}`}>
+            {detailed && <span className={`w-24 shrink-0 ${r.writeOff ? "text-amber-600" : "text-gray-500"}`}>{r.when}</span>}
+            {detailed && <span className={`font-bold tabular-nums ${r.writeOff ? "line-through decoration-amber-400" : ""}`}>{money(r.amount)}</span>}
             <span className="font-semibold">{r.how}</span>
+            {r.writeOff && onUndoWriteOff && sale.status !== "CANCELLED" && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onUndoWriteOff(sale, r.entry);
+                }}
+                className="ml-auto text-xs font-bold text-amber-700 underline underline-offset-2 hover:text-amber-900"
+              >
+                Undo
+              </button>
+            )}
           </div>
         ))}
       </div>
@@ -381,7 +417,7 @@ const MarkPaidModal = ({ isOpen, sale, onClose, onConfirm, loading }) => {
   const formatLKR = (amount) =>
     new Intl.NumberFormat("en-LK", { style: "currency", currency: "LKR", minimumFractionDigits: 0, maximumFractionDigits: 0 }).format(amount);
 
-  const dueAmount = parseFloat(sale.total_amount || 0) - parseFloat(sale.amount_paid || 0);
+  const dueAmount = dueOf(sale);
   const parsedPartial = parseFloat(partialAmount);
   const isPartialValid = partialAmount !== "" && !isNaN(parsedPartial) && parsedPartial > 0 && parsedPartial <= dueAmount;
   const canConfirm = mode === "full" || isPartialValid;
@@ -413,9 +449,10 @@ const MarkPaidModal = ({ isOpen, sale, onClose, onConfirm, loading }) => {
             <p>
               <span className="font-bold">{sale.customer_name}</span> owes{" "}
               <span className="font-bold">{formatLKR(dueAmount)}</span> on this sale.
-              {sale.payment_status === "PARTIAL" && (
+              {(sale.payment_status === "PARTIAL" || writtenOffOf(sale) > 0) && (
                 <span className="block text-xs text-green-700 mt-1">
-                  ({formatLKR(sale.amount_paid)} already received of {formatLKR(sale.total_amount)} total)
+                  ({formatLKR(sale.amount_paid)} already received
+                  {writtenOffOf(sale) > 0 && `, ${formatLKR(writtenOffOf(sale))} written off`} of {formatLKR(sale.total_amount)} total)
                 </span>
               )}
             </p>
@@ -487,6 +524,138 @@ const MarkPaidModal = ({ isOpen, sale, onClose, onConfirm, loading }) => {
               className="flex-1 py-2.5 bg-green-600 text-white rounded-xl font-bold hover:bg-green-700 transition shadow-lg shadow-green-200 disabled:opacity-60 flex items-center justify-center gap-2"
             >
               {loading ? "Saving..." : (<><CheckCircle size={16} /> {mode === "partial" ? "Record Payment" : "Mark as Received"}</>)}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// --- Write off what's owed (dispute / uncollectible), no money received ---
+const WriteOffModal = ({ isOpen, sale, onClose, onConfirm, loading }) => {
+  const [mode, setMode] = useState("full"); // "full" | "partial"
+  const [amount, setAmount] = useState("");
+  const [reason, setReason] = useState("");
+  const [note, setNote] = useState("");
+  const [problem, setProblem] = useState("");
+
+  useEffect(() => {
+    if (isOpen) {
+      setMode("full");
+      setAmount("");
+      setReason("");
+      setNote("");
+      setProblem("");
+    }
+  }, [isOpen]);
+
+  if (!isOpen || !sale) return null;
+
+  const formatLKR = (n) =>
+    new Intl.NumberFormat("en-LK", { style: "currency", currency: "LKR", minimumFractionDigits: 0, maximumFractionDigits: 2 }).format(n);
+  const due = dueOf(sale);
+  const parsed = parseFloat(amount);
+  const amountOk = mode === "full" || (amount !== "" && !isNaN(parsed) && parsed > 0 && parsed <= due + 0.001);
+  const writing = mode === "full" ? due : amountOk ? parsed : 0;
+
+  const confirm = () => {
+    if (!amountOk) return setProblem(`Enter an amount greater than 0 and up to ${formatLKR(due)}.`);
+    if (!reason) return setProblem("Choose why it's being written off.");
+    if (reason === "OTHER" && !note.trim()) return setProblem("Add a note saying why.");
+    onConfirm({ amount: mode === "full" ? undefined : parsed, reason, note: note.trim() });
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-[10000] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm animate-fade-in"
+      onKeyDown={(e) => e.key === "Escape" && onClose()}
+    >
+      <div className="bg-white rounded-2xl shadow-xl w-full max-w-md max-h-[92vh] overflow-y-auto animate-scale-in">
+        <div className="bg-gray-800 p-4 text-white flex justify-between items-center">
+          <div className="flex items-center gap-2">
+            <Eraser size={20} />
+            <h3 className="font-bold text-lg">Write Off Balance</h3>
+          </div>
+          <button onClick={onClose} className="hover:bg-gray-700 p-1 rounded-full"><XCircle size={20} /></button>
+        </div>
+        <div className="p-6 space-y-4 text-left">
+          <div className="bg-gray-50 border border-gray-200 rounded-xl p-4 text-sm text-gray-800">
+            <span className="font-bold">{sale.customer_name}</span> owes{" "}
+            <span className="font-bold">{formatLKR(due)}</span> on this sale.
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            {[["full", "Whole balance"], ["partial", "Part of it"]].map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => { setMode(key); setProblem(""); }}
+                className={`py-2 rounded-lg text-sm font-bold border transition-colors ${mode === key ? "bg-gray-800 text-white border-gray-800" : "bg-white text-gray-500 border-gray-200 hover:bg-gray-50"}`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {mode === "partial" && (
+            <div>
+              <label className="text-xs font-semibold text-gray-600 mb-1 block">Amount to write off</label>
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                autoFocus
+                value={amount}
+                onChange={(e) => { setAmount(e.target.value); setProblem(""); }}
+                placeholder={`Up to ${formatLKR(due)}`}
+                className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-1 focus:ring-gray-400"
+              />
+              {amountOk && amount !== "" && (
+                <p className="text-xs text-gray-600 mt-1 font-medium">Still owed afterwards: {formatLKR(Math.max(due - parsed, 0))}</p>
+              )}
+            </div>
+          )}
+
+          <div>
+            <p className="text-xs font-bold uppercase tracking-wider text-gray-500 mb-2">Reason</p>
+            <div className="grid grid-cols-2 gap-2">
+              {WRITE_OFF_REASONS.map((r) => (
+                <button
+                  key={r.key}
+                  type="button"
+                  onClick={() => { setReason(r.key); setProblem(""); }}
+                  className={`py-2 rounded-lg text-sm font-bold border transition-colors ${reason === r.key ? "bg-amber-50 text-amber-800 border-amber-400" : "bg-white text-gray-600 border-gray-200 hover:bg-gray-50"}`}
+                >
+                  {r.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <textarea
+            value={note}
+            onChange={(e) => { setNote(e.target.value); setProblem(""); }}
+            rows={2}
+            placeholder={reason === "OTHER" ? "Why it's being written off (required)" : "Note (optional) — e.g. agreed to drop the labour charge"}
+            className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-1 focus:ring-gray-400"
+          />
+
+          <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-800">
+            No money is recorded. {writing > 0 ? formatLKR(writing) : "The amount"} is counted as a loss in this month's report and
+            shown on the invoice as written off. You can undo it later from this sale.
+          </div>
+
+          {problem && <p className="text-sm font-semibold text-red-600">{problem}</p>}
+
+          <div className="flex gap-3 pt-1">
+            <button onClick={onClose} className="flex-1 py-2.5 border border-gray-300 rounded-xl font-bold text-gray-600 hover:bg-gray-50 transition">Cancel</button>
+            <button
+              onClick={confirm}
+              disabled={loading}
+              className="flex-1 py-2.5 bg-gray-800 text-white rounded-xl font-bold hover:bg-gray-900 transition disabled:opacity-60 flex items-center justify-center gap-2"
+            >
+              {loading ? "Saving..." : (<><Eraser size={16} /> Write Off</>)}
             </button>
           </div>
         </div>
@@ -586,6 +755,9 @@ const SalesHistoryPage = () => {
   const [reverseLoading, setReverseLoading] = useState(false);
   const [saleToMarkPaid, setSaleToMarkPaid] = useState(null);
   const [markPaidLoading, setMarkPaidLoading] = useState(false);
+  const [saleToWriteOff, setSaleToWriteOff] = useState(null);
+  const [writeOffToUndo, setWriteOffToUndo] = useState(null); // { sale, entry }
+  const [writeOffLoading, setWriteOffLoading] = useState(false);
   const [alertInfo, setAlertInfo] = useState({ type: "", message: "" });
 
   // --- Printing State ---
@@ -749,7 +921,7 @@ const SalesHistoryPage = () => {
       const result = await markSaleAsPaid(saleToMarkPaid.id, amount, payment);
       setSales(sales.map(s => s.id === result.id ? result : s));
       setSaleToMarkPaid(null);
-      const stillDue = parseFloat(result.total_amount) - parseFloat(result.amount_paid || 0);
+      const stillDue = dueOf(result);
       setAlertInfo({
         type: "success",
         message: stillDue > 0
@@ -763,9 +935,42 @@ const SalesHistoryPage = () => {
     }
   };
 
+  const handleConfirmWriteOff = async (body) => {
+    setWriteOffLoading(true);
+    try {
+      const result = await writeOffSale(saleToWriteOff.id, body);
+      setSales((prev) => prev.map((s) => (s.id === result.id ? result : s)));
+      setSaleToWriteOff(null);
+      const stillDue = dueOf(result);
+      setAlertInfo({
+        type: "success",
+        message: stillDue > 0 ? `Written off — ${formatLKR(stillDue)} still owed.` : "Balance written off — sale closed.",
+      });
+    } catch (error) {
+      setAlertInfo({ type: "error", message: error.response?.data?.error || "Failed to write off the balance." });
+    } finally {
+      setWriteOffLoading(false);
+    }
+  };
+
+  const handleConfirmUndoWriteOff = async () => {
+    const { sale, entry } = writeOffToUndo;
+    setWriteOffLoading(true);
+    try {
+      const result = await undoSaleWriteOff(sale.id, entry.id);
+      setSales((prev) => prev.map((s) => (s.id === result.id ? result : s)));
+      setWriteOffToUndo(null);
+      setAlertInfo({ type: "success", message: `Write-off undone — ${formatLKR(dueOf(result))} is owed again.` });
+    } catch (error) {
+      setAlertInfo({ type: "error", message: error.response?.data?.error || "Failed to undo the write-off." });
+    } finally {
+      setWriteOffLoading(false);
+    }
+  };
+
   const outstandingCreditSales = sales.filter((s) => s.payment_status === "CREDIT" || s.payment_status === "PARTIAL");
   const outstandingCreditTotal = outstandingCreditSales.reduce(
-    (sum, s) => sum + (parseFloat(s.total_amount || 0) - parseFloat(s.amount_paid || 0)),
+    (sum, s) => sum + dueOf(s),
     0
   );
 
@@ -826,7 +1031,8 @@ const SalesHistoryPage = () => {
   // Credit Only view: what those sales came to, what's been paid against them
   // (part payments), and what's still owed — for the same date range.
   const rangePaid = rangeSales.reduce((n, x) => n + (parseFloat(x.amount_paid) || 0), 0);
-  const rangeDue = rangeTotal - rangePaid;
+  const rangeWrittenOff = rangeSales.reduce((n, x) => n + writtenOffOf(x), 0);
+  const rangeDue = rangeSales.reduce((n, x) => n + dueOf(x), 0);
   const rangePartialCount = rangeSales.filter((x) => (parseFloat(x.amount_paid) || 0) > 0).length;
   useEffect(() => {
     setShownCount(PAGE_SIZE);
@@ -897,6 +1103,37 @@ const SalesHistoryPage = () => {
         onConfirm={handleConfirmMarkPaid}
         loading={markPaidLoading}
       />
+
+      <WriteOffModal
+        isOpen={!!saleToWriteOff}
+        sale={saleToWriteOff}
+        onClose={() => setSaleToWriteOff(null)}
+        onConfirm={handleConfirmWriteOff}
+        loading={writeOffLoading}
+      />
+
+      {writeOffToUndo && (
+        <div className="fixed inset-0 z-[10000] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm" onKeyDown={(e) => e.key === "Escape" && setWriteOffToUndo(null)}>
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-sm p-6 space-y-4">
+            <h3 className="font-bold text-lg text-gray-900">Undo this write-off?</h3>
+            <p className="text-sm text-gray-600">
+              {formatLKR(parseFloat(writeOffToUndo.entry.amount) || 0)} goes back onto what{" "}
+              <span className="font-bold">{writeOffToUndo.sale.customer_name}</span> owes, and the sale reopens as credit.
+            </p>
+            <div className="flex gap-3">
+              <button onClick={() => setWriteOffToUndo(null)} className="flex-1 py-2.5 border border-gray-300 rounded-xl font-bold text-gray-600 hover:bg-gray-50">Keep it</button>
+              <button
+                autoFocus
+                onClick={handleConfirmUndoWriteOff}
+                disabled={writeOffLoading}
+                className="flex-1 py-2.5 bg-amber-600 text-white rounded-xl font-bold hover:bg-amber-700 disabled:opacity-60"
+              >
+                {writeOffLoading ? "Undoing..." : "Undo write-off"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <div className="mb-6 md:mb-8">
         <h1 className="text-2xl md:text-3xl font-bold text-red-900 flex items-center gap-2">
@@ -1067,6 +1304,7 @@ const SalesHistoryPage = () => {
             <p className="text-xl font-extrabold text-amber-900 mt-1">{formatLKR(rangeDue)}</p>
             <p className="text-xs text-amber-600 mt-0.5">
               {rangeTotal > 0 ? `${Math.round((rangePaid / rangeTotal) * 100)}% collected` : ""}
+              {rangeWrittenOff > 0 && ` · ${formatLKR(rangeWrittenOff)} written off`}
             </p>
           </div>
         </div>
@@ -1146,7 +1384,12 @@ const SalesHistoryPage = () => {
                           )}
                           {sale.status !== 'CANCELLED' && sale.payment_status === 'PARTIAL' && (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-100 text-blue-700 text-[10px] font-bold uppercase w-fit mt-1">
-                              <Wallet size={10} /> Partial — Due {formatLKR(parseFloat(sale.total_amount) - parseFloat(sale.amount_paid || 0))}
+                              <Wallet size={10} /> Partial — Due {formatLKR(dueOf(sale))}
+                            </span>
+                          )}
+                          {sale.status !== 'CANCELLED' && sale.payment_status === 'PAID' && writtenOffOf(sale) > 0 && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-gray-100 text-gray-600 text-[10px] font-bold uppercase w-fit mt-1">
+                              <Eraser size={10} /> Settled · {formatLKR(writtenOffOf(sale))} written off
                             </span>
                           )}
                        </div>
@@ -1206,6 +1449,14 @@ const SalesHistoryPage = () => {
                         <Wallet size={16} /> Mark as Received
                       </button>
                     )}
+                    {sale.status !== 'CANCELLED' && (sale.payment_status === 'CREDIT' || sale.payment_status === 'PARTIAL') && (
+                      <button
+                        onClick={(e) => { e.stopPropagation(); setSaleToWriteOff(sale); }}
+                        className="w-full bg-white text-gray-600 py-2.5 rounded-xl flex items-center justify-center gap-2 hover:bg-gray-50 transition-all active:scale-95 mb-3 font-bold border border-gray-200"
+                      >
+                        <Eraser size={16} /> Write Off Balance
+                      </button>
+                    )}
 
                     {sale.status !== 'CANCELLED' ? (
                       <div className="grid grid-cols-2 gap-3 mb-4">
@@ -1229,7 +1480,7 @@ const SalesHistoryPage = () => {
                       </div>
                     )}
 
-                    <SalePaymentsBox sale={sale} compact />
+                    <SalePaymentsBox sale={sale} compact onUndoWriteOff={(sl, entry) => setWriteOffToUndo({ sale: sl, entry })} />
 
                     {sale.payment_status === 'PARTIAL' && (
                       <div className="bg-blue-50 text-blue-800 border border-blue-100 rounded-xl p-3.5 mb-4 text-xs flex justify-between">
@@ -1239,7 +1490,7 @@ const SalesHistoryPage = () => {
                         </span>
                         <span className="text-right">
                           <span className="font-bold block uppercase tracking-wider text-[10px] text-blue-700 mb-1">Balance Due</span>
-                          {formatLKR(parseFloat(sale.total_amount) - parseFloat(sale.amount_paid || 0))}
+                          {formatLKR(dueOf(sale))}
                         </span>
                       </div>
                     )}
@@ -1410,7 +1661,12 @@ const SalesHistoryPage = () => {
                           )}
                           {sale.status !== 'CANCELLED' && sale.payment_status === 'PARTIAL' && (
                             <span className="inline-flex items-center gap-1 mt-0.5 px-2 py-0.5 rounded-full bg-blue-100 text-blue-700 text-[9px] font-bold uppercase">
-                              <Wallet size={9} /> Due {formatLKR(parseFloat(sale.total_amount) - parseFloat(sale.amount_paid || 0))}
+                              <Wallet size={9} /> Due {formatLKR(dueOf(sale))}
+                            </span>
+                          )}
+                          {sale.status !== 'CANCELLED' && sale.payment_status === 'PAID' && writtenOffOf(sale) > 0 && (
+                            <span className="inline-flex items-center gap-1 mt-0.5 px-2 py-0.5 rounded-full bg-gray-100 text-gray-600 text-[9px] font-bold uppercase">
+                              <Eraser size={9} /> Settled · {formatLKR(writtenOffOf(sale))} written off
                             </span>
                           )}
                         </div>
@@ -1486,6 +1742,17 @@ const SalesHistoryPage = () => {
                                 </button>
                               )}
 
+                              {sale.status !== 'CANCELLED' && (sale.payment_status === 'CREDIT' || sale.payment_status === 'PARTIAL') && (
+                                <button
+                                  onClick={(e) => { e.stopPropagation(); setSaleToWriteOff(sale); }}
+                                  className="px-4 py-2 bg-white border border-gray-200 text-gray-600 hover:bg-gray-50 rounded-xl flex items-center gap-2 text-xs font-bold transition shadow-sm hover:shadow active:scale-95"
+                                  title="Take some or all of what's owed off, with no money received"
+                                >
+                                  <Eraser size={15} />
+                                  <span>Write Off</span>
+                                </button>
+                              )}
+
                               {sale.status !== 'CANCELLED' && (
                                 <button
                                   onClick={(e) => handleReverseClick(sale, e)}
@@ -1517,7 +1784,7 @@ const SalesHistoryPage = () => {
                                  <p className="italic font-medium">"{sale.cancel_reason || "Not specified"}"</p>
                                </div>
                              )}
-                             <SalePaymentsBox sale={sale} />
+                             <SalePaymentsBox sale={sale} onUndoWriteOff={(sl, entry) => setWriteOffToUndo({ sale: sl, entry })} />
                              {sale.payment_status === 'PARTIAL' && (
                                <div className="bg-blue-50 text-blue-800 border border-blue-100 rounded-xl p-4 mb-4 text-sm w-full flex justify-between">
                                  <span>
@@ -1526,7 +1793,7 @@ const SalesHistoryPage = () => {
                                  </span>
                                  <span className="text-right">
                                    <span className="font-bold block uppercase tracking-wider text-xs text-blue-700 mb-1">Balance Due</span>
-                                   {formatLKR(parseFloat(sale.total_amount) - parseFloat(sale.amount_paid || 0))}
+                                   {formatLKR(dueOf(sale))}
                                  </span>
                                </div>
                              )}

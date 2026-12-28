@@ -25,6 +25,7 @@ import {
   AlertCircle,
   Trophy,
   Landmark,
+  Eraser,
 } from "lucide-react";
 import {
   BarChart,
@@ -261,11 +262,16 @@ const DailyContent = ({ r, displayDateStr, onRefresh }) => {
           label="Collected"
           value={formatLKR(r.collected)}
           sub={
-            num(r.balance_due) > 0
-              ? `${formatLKR(r.balance_due)} still owed`
-              : r.today_sales_count > 0
-                ? "Fully paid"
-                : "—"
+            <>
+              {num(r.balance_due) > 0
+                ? `${formatLKR(r.balance_due)} still owed`
+                : r.today_sales_count > 0
+                  ? "Fully paid"
+                  : "—"}
+              {num(r.written_off_today) > 0 && (
+                <span className="block mt-1">{formatLKR(r.written_off_today)} written off today</span>
+              )}
+            </>
           }
         />
       </div>
@@ -517,6 +523,48 @@ const WaterfallStep = ({ label, value, sub, tone }) => (
     {sub && <p className="text-xs mt-1 opacity-80">{sub}</p>}
   </div>
 );
+
+// Customer balances written off this month (dispute / uncollectible): the
+// sales keep their revenue, and the amount is a loss in the month it's
+// written off — the last step of the profit chain.
+const WriteOffSection = ({ r }) => {
+  const writtenOff = num(r.written_off);
+  if (writtenOff <= 0) return null;
+  const before = num(r.profit_after_cheques);
+  const after = num(r.profit_after_write_offs);
+  const beforeLabel = num(r.cheque_cost) > 0 ? "after cheques" : "after salaries";
+  return (
+    <div className="print-salary-section mb-10 print:mb-6 rounded-2xl border-2 border-gray-200 p-4 sm:p-6">
+      <h3 className="text-lg sm:text-xl font-bold text-gray-800 mb-1 flex items-center gap-2">
+        <Eraser className="text-gray-400" /> Written off this month
+      </h3>
+      <p className="text-sm text-gray-500 mb-4">
+        Balances customers won't pay (disputes, bad debts), counted when they're written off. The sales keep their revenue.
+      </p>
+      <div className="flex flex-col md:flex-row items-stretch md:items-center gap-2 md:gap-3">
+        <WaterfallStep
+          label={`Profit ${beforeLabel}`}
+          value={formatLKR(before)}
+          tone={before >= 0 ? "bg-green-50 border-green-100 text-green-800" : "bg-red-50 border-red-100 text-red-800"}
+        />
+        <span className="text-2xl font-black text-gray-400 text-center">−</span>
+        <WaterfallStep
+          label="Written off"
+          value={formatLKR(writtenOff)}
+          sub={`${r.written_off_count} write-off${r.written_off_count === 1 ? "" : "s"}`}
+          tone="bg-gray-50 border-gray-200 text-gray-800"
+        />
+        <span className="text-2xl font-black text-gray-400 text-center">=</span>
+        <WaterfallStep
+          label={after >= 0 ? "Profit after write-offs" : "Loss after write-offs"}
+          value={formatLKR(after)}
+          sub={`${num(r.profit_after_write_offs_margin).toFixed(1)}% of revenue`}
+          tone={after >= 0 ? "bg-emerald-600 border-emerald-700 text-white" : "bg-red-600 border-red-700 text-white"}
+        />
+      </div>
+    </div>
+  );
+};
 
 const SalarySection = ({ r, monthStr }) => {
   const gross = num(r.today_profit);
@@ -810,6 +858,8 @@ const MonthlyContent = ({ r, monthStr, today, onRefresh, onOpenDay }) => {
       <SalarySection r={r} monthStr={monthStr} />
 
       <ChequeSection r={r} />
+
+      <WriteOffSection r={r} />
 
       {/* Daily chart (hidden in print) */}
       <div className="print-chart-section mb-10">

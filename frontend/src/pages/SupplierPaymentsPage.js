@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { documentFileName } from "../components/billingVehicle";
 import { Link, useSearchParams } from "react-router-dom";
 import {
   Receipt,
@@ -107,11 +108,12 @@ const CHEQUE_BADGE = {
 // A cheque marked "not cleared" with a new date to try clears on that date.
 const clearingDay = (c) => String(c.retry_clear_date || c.clearing_date || c.cheque_date);
 
-// How a cheque reads: the server marks pending cheques cleared on their
-// clearing day, so a pending one past it is one marked "not cleared" by hand.
+// How a cheque reads: the server marks a pending cheque cleared once its
+// clearing day is over (it stays pending through that day), so one held back
+// by hand, or still pending after its clearing day, is "not cleared".
 const chequeState = (c) =>
   c.status === "PENDING" &&
-  (c.clearing_date ? String(c.clearing_date) <= localISO() : String(c.cheque_date) < localISO())
+  (c.hold_pending || (c.clearing_date ? String(c.clearing_date) < localISO() : addDays(String(c.cheque_date), 1) < localISO()))
     ? "NOT_CLEARED"
     : c.status;
 const STATE_LABEL = { PENDING: "pending", NOT_CLEARED: "not cleared", CLEARED: "cleared", CANCELLED: "cancelled" };
@@ -1822,15 +1824,25 @@ const escapeHtml = (v) =>
   String(v ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
 const longDay = (iso) =>
   new Date(`${iso}T00:00:00`).toLocaleDateString("en-GB", { weekday: "short", day: "2-digit", month: "short", year: "numeric" });
+// "Cheque Clearing Schedule 2026-12-29 to 2027-01-28", with the supplier
+// first when the report is for one: "SSA Parts - Cheque Clearing Schedule …".
+const chequeReportFileName = (from, to, supplierName) =>
+  documentFileName(supplierName, "Cheque Clearing Schedule", `${from} to ${to}`);
 const sumAmounts = (list) => list.reduce((n, c) => n + (parseFloat(c.amount) || 0), 0);
 
-const chequesToClear = (cheques, supplierId) =>
-  cheques.filter(
+// Cheques still to leave the account: pending ones, plus any whose clearing
+// day is today but are already marked cleared (cleared by hand, or under the
+// old start-of-day rule) — that money still goes out today. Same rule as the
+// home page's "Clearing today".
+const chequesToClear = (cheques, supplierId) => {
+  const today = localISO();
+  return cheques.filter(
     (c) =>
-      c.status === "PENDING" &&
       c.method !== "CASH" &&
+      (c.status === "PENDING" || (c.status === "CLEARED" && clearingDay(c) === today)) &&
       (!supplierId || String(c.supplier) === String(supplierId))
   );
+};
 // Marked "not cleared" with no date to try again: waits for a manual clear.
 const isUnscheduled = (c) => chequeState(c) === "NOT_CLEARED" && !c.retry_clear_date;
 
@@ -1888,7 +1900,7 @@ const buildChequeReport = ({ from, to, cheques, supplierName }) => {
     )
     .join("");
 
-  const title = `Cheque schedule ${from} to ${to}`;
+  const title = chequeReportFileName(from, to, supplierName);
   // The report opens in a blank window, so the logo needs a full address.
   const logoUrl = new URL(logo, window.location.href).href;
   return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${escapeHtml(title)}</title>
@@ -1969,7 +1981,7 @@ const buildChequeReport = ({ from, to, cheques, supplierName }) => {
       <tbody>${unscheduled.map((c) => chequeRow(c)).join("")}</tbody></table>
     </div>` : ""}
 
-    <div class="foot">NSS Auto Engineers · Cheque clearing schedule · A cheque clears on the next banking day after its cheque date — weekends and the bank holidays (Poya, public, mercantile) in Employees → Holidays are skipped. Cheques marked "not cleared" with a new date clear on that date. Cleared, cancelled and cash payments are left out.</div>
+    <div class="foot">NSS Auto Engineers · Cheque clearing schedule · A cheque clears on the next banking day after its cheque date — weekends and the bank holidays (Poya, public, mercantile) in Employees → Holidays are skipped — and stays pending until that day is over. Cheques marked "not cleared" with a new date clear on that date. Cancelled cheques, cash payments and cheques that cleared before today are left out.</div>
   </body></html>`;
 };
 
@@ -1980,7 +1992,8 @@ const ChequeReportModal = ({ cheques, supplierId, supplierName, onClose, onError
   const pool = useMemo(() => chequesToClear(cheques, supplierId), [cheques, supplierId]);
   const inRange = pool.filter((c) => !isUnscheduled(c) && clearingDay(c) >= from && clearingDay(c) <= to);
   const unscheduledCount = pool.filter(isUnscheduled).length;
-  const valid = from && to && from <= to;
+  // Upcoming only: earlier days' cheques have already cleared.
+  const valid = from && to && from >= today && from <= to;
 
   const monthBounds = (offset) => {
     const d = shopNowLocal();
@@ -2019,7 +2032,7 @@ const ChequeReportModal = ({ cheques, supplierId, supplierName, onClose, onError
         cleanup();
         return onError("Couldn't prepare the report. Try again.");
       }
-      document.title = `Cheque schedule ${from} to ${to}`;
+      document.title = chequeReportFileName(from, to, supplierName);
       win.addEventListener("afterprint", cleanup, { once: true });
       win.focus();
       win.print();
@@ -2045,7 +2058,7 @@ const ChequeReportModal = ({ cheques, supplierId, supplierName, onClose, onError
           <div>
             <p className="text-xs font-bold text-gray-600 mb-1.5">Clearing between</p>
             <div className="flex items-center gap-2">
-              <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} className="flex-1 px-3 py-2 rounded-xl border border-gray-300 text-sm" />
+              <input type="date" value={from} min={today} onChange={(e) => setFrom(e.target.value)} className="flex-1 px-3 py-2 rounded-xl border border-gray-300 text-sm" />
               <span className="text-gray-400 text-sm">to</span>
               <input type="date" value={to} min={from} onChange={(e) => setTo(e.target.value)} className="flex-1 px-3 py-2 rounded-xl border border-gray-300 text-sm" />
             </div>
@@ -2074,7 +2087,9 @@ const ChequeReportModal = ({ cheques, supplierId, supplierName, onClose, onError
                 <span className="font-bold">{formatLKR(sumAmounts(inRange))}</span> clearing in this period
               </p>
             ) : (
-              <p className="text-red-600 font-semibold">The start date must be on or before the end date.</p>
+              <p className="text-red-600 font-semibold">
+                {from && from < today ? "Start from today or later — earlier cheques have already cleared." : "The start date must be on or before the end date."}
+              </p>
             )}
             {unscheduledCount > 0 && (
               <p className="text-xs text-amber-700 mt-1">
@@ -2397,7 +2412,7 @@ const SupplierPaymentsPage = () => {
             ? "Mark this cheque as cleared by the bank."
             : String(c.cheque_date) < localISO()
               ? "Its date has passed but the bank hasn't cleared it. It will show as not cleared, and won't be cleared automatically again until you mark it cleared."
-              : "Set this cheque back to pending. It will be marked cleared automatically once its date passes.",
+              : "Set this cheque back to pending. It will be marked cleared automatically once its clearing day is over.",
       label,
       tone: status === "CANCELLED" ? "danger" : "info",
       action: () => setSupplierChequeStatus(c.id, status),
@@ -3073,7 +3088,7 @@ const SupplierPaymentsPage = () => {
                       <ChequeBadge cheque={c} />
                       {chequeState(c) === "PENDING" && c.clearing_date && (
                         <span className="block mt-1 text-[11px] text-gray-500 whitespace-nowrap" title="The next banking day after the cheque date">
-                          Clears {dayLabel(String(c.clearing_date))}
+                          {String(c.clearing_date) === localISO() ? "Clearing today" : `Clears ${dayLabel(String(c.clearing_date))}`}
                         </span>
                       )}
                       {chequeState(c) === "NOT_CLEARED" && (

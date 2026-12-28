@@ -119,7 +119,7 @@ const STATE_LABEL = { PENDING: "pending", NOT_CLEARED: "not cleared", CLEARED: "
 const ChequeBadge = ({ cheque, className = "" }) => {
   const state = chequeState(cheque);
   return (
-    <span className={`inline-block px-2 py-0.5 rounded-full border text-[10px] font-bold uppercase ${CHEQUE_BADGE[state]} ${className}`}>
+    <span className={`inline-block whitespace-nowrap px-2 py-0.5 rounded-full border text-[10px] font-bold uppercase ${CHEQUE_BADGE[state]} ${className}`}>
       {STATE_LABEL[state]}
     </span>
   );
@@ -3098,6 +3098,18 @@ const SupplierPaymentsPage = () => {
                             <CalendarClock size={15} />
                           </button>
                         )}
+                        {/* Status-specific actions first; edit · cancel · delete stay in the same place on every row. */}
+                        {c.status === "CLEARED" && (
+                          String(c.cheque_date) < localISO() ? (
+                            <button onClick={() => setNotCleared({ cheque: c, changing: false })} className="p-1.5 rounded-lg text-amber-600 hover:bg-amber-50" title="Mark as not cleared">
+                              <Undo2 size={15} />
+                            </button>
+                          ) : (
+                            <button onClick={() => chequeAction(c, "PENDING", "Set pending")} className="p-1.5 rounded-lg text-gray-500 hover:bg-gray-100" title="Back to pending">
+                              <Undo2 size={15} />
+                            </button>
+                          )
+                        )}
                         {c.status !== "CANCELLED" ? (
                           <>
                             <button onClick={() => setChequeModal({ cheque: c })} className="p-1.5 rounded-lg text-gray-500 hover:bg-gray-100" title="Edit">
@@ -3111,17 +3123,6 @@ const SupplierPaymentsPage = () => {
                           <button onClick={() => chequeAction(c, "PENDING", "Restore")} className="p-1.5 rounded-lg text-gray-500 hover:bg-gray-100" title="Restore to pending">
                             <Undo2 size={15} />
                           </button>
-                        )}
-                        {c.status === "CLEARED" && (
-                          String(c.cheque_date) < localISO() ? (
-                            <button onClick={() => setNotCleared({ cheque: c, changing: false })} className="p-1.5 rounded-lg text-amber-600 hover:bg-amber-50" title="Mark as not cleared">
-                              <Undo2 size={15} />
-                            </button>
-                          ) : (
-                            <button onClick={() => chequeAction(c, "PENDING", "Set pending")} className="p-1.5 rounded-lg text-gray-500 hover:bg-gray-100" title="Back to pending">
-                              <Undo2 size={15} />
-                            </button>
-                          )
                         )}
                         <button
                           onClick={() =>

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
+import { shopToday } from "../services/clock";
 import { createPortal } from "react-dom";
 import { useNavigate, useLocation } from "react-router-dom";
 import {
@@ -11,7 +12,7 @@ import {
   fetchVehicleInspections,
 } from "../services/api";
 import VehicleServiceRecordDocument from "../components/VehicleServiceRecordDocument";
-import { printWithTitle } from "../components/billingVehicle";
+import { documentFileName, printWithTitle } from "../components/billingVehicle";
 import {
   Car,
   Phone,
@@ -317,7 +318,15 @@ const VehicleHistoryModal = ({ vehicle, onClose }) => {
   const recordJobs = jobs.filter((j) => j.status !== "CANCELLED" && inRange(localDay(j.created_at)));
   const recordInspections = inspections.filter((i) => inRange(i.date || localDay(i.created_at)));
   const rangeInvalid = Boolean(recordFrom && recordTo && recordFrom > recordTo);
-  const printRecord = () => printWithTitle(`${vehicle.vehicle_number} - Service Record`);
+  // "KT-8352 Perodua Viva Elite - Service Record 2026-01-01 to 2026-12-29"
+  const printRecord = () =>
+    printWithTitle(
+      documentFileName(
+        [vehicle.vehicle_number, vehicle.make, vehicle.model].filter(Boolean).join(" "),
+        "Service Record",
+        recordFrom || recordTo ? `${recordFrom || "start"} to ${recordTo || shopToday()}` : ""
+      )
+    );
 
   const formatDate = (d) =>
     new Date(d).toLocaleString("en-LK", { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });

@@ -201,7 +201,7 @@ def build_vehicle_registry_context(sales):
 class SalePaymentSerializer(serializers.ModelSerializer):
     class Meta:
         model = SalePayment
-        fields = ['id', 'amount', 'received_at', 'payment_method', 'payment_reference',
+        fields = ['id', 'kind', 'reason', 'note', 'amount', 'received_at', 'payment_method', 'payment_reference',
                   'cheque_number', 'cheque_bank', 'cheque_date']
 
 
@@ -213,6 +213,7 @@ class SaleSerializer(serializers.ModelSerializer):
     customer_phone = serializers.CharField(source='customer.phone', read_only=True, default=None)
     vehicle_details = serializers.SerializerMethodField()
     payments = SalePaymentSerializer(many=True, read_only=True)
+    balance_due = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
 
     class Meta:
         model = Sale
@@ -222,9 +223,9 @@ class SaleSerializer(serializers.ModelSerializer):
             'total_amount', 'items', 'status', 'cancel_reason', 'payment_status', 'amount_paid',
             'credit_note', 'credit_settled_at', 'mileage', 'notes',
             'payment_method', 'payment_reference', 'cheque_number', 'cheque_bank', 'cheque_date',
-            'payments',
+            'payments', 'written_off', 'balance_due',
         ]
-        read_only_fields = ['credit_settled_at']
+        read_only_fields = ['credit_settled_at', 'written_off', 'balance_due']
 
     def get_vehicle_details(self, obj):
         """

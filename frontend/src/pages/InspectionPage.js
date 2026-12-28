@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo, useDeferredValue } from "react";
+import { documentFileName, printWithTitle } from "../components/billingVehicle";
 import { useParams, useNavigate } from "react-router-dom";
 import {
   ArrowLeft, Save, Printer, Plus, Trash2, Eye, EyeOff, Check, Upload, X, Wand2, List,
@@ -952,7 +953,9 @@ const InspectionPage = () => {
         img.decode().catch(() => {})
       )
     );
-    window.print();
+    // "KT-8352 Perodua Viva Elite - Inspection INS-0012"
+    const vehicle = [record.vehicle_number, record.make_model].filter(Boolean).join(" ");
+    printWithTitle(documentFileName(vehicle || record.owner_name || record.customer_name, "Inspection", record.inspection_number));
   };
 
   const isDirty = useMemo(

@@ -4396,11 +4396,14 @@ class SupplierInvoiceChequeAPITest(TestCase):
         thursday = self._cheque("C2", 100, [], cheque_date="2026-12-24")
         SupplierCheque.objects.filter(pk__in=[friday["id"], thursday["id"]]).update(status="PENDING")
         status_of = lambda c: SupplierCheque.objects.get(pk=c["id"]).status
-        SupplierCheque.auto_clear(date(2026, 12, 25))           # Friday
+        # Thursday's cheque clears on Friday; it's marked cleared once Friday is over.
+        SupplierCheque.auto_clear(date(2026, 12, 25))           # Friday: its clearing day
+        self.assertEqual((status_of(thursday), status_of(friday)), ("PENDING", "PENDING"))
+        SupplierCheque.auto_clear(date(2026, 12, 26))           # Saturday
         self.assertEqual((status_of(thursday), status_of(friday)), ("CLEARED", "PENDING"))
-        SupplierCheque.auto_clear(date(2026, 12, 27))           # Sunday: still waiting
+        SupplierCheque.auto_clear(date(2026, 12, 28))           # Monday: Friday's clearing day, still pending
         self.assertEqual(status_of(friday), "PENDING")
-        SupplierCheque.auto_clear(date(2026, 12, 28))           # Monday: cleared
+        SupplierCheque.auto_clear(date(2026, 12, 29))           # Tuesday: Monday is over
         self.assertEqual(status_of(friday), "CLEARED")
 
     def test_poya_and_public_holidays_delay_clearing_but_shop_closed_does_not(self):
@@ -4435,7 +4438,9 @@ class SupplierInvoiceChequeAPITest(TestCase):
         self.assertEqual((row["status"], row["hold_pending"], str(row["retry_clear_date"])), ("PENDING", True, retry.isoformat()))
         SupplierCheque.auto_clear(today + timedelta(days=1))
         self.assertEqual(SupplierCheque.objects.get(pk=cheque["id"]).status, "PENDING")
-        SupplierCheque.auto_clear(retry)
+        SupplierCheque.auto_clear(retry)                        # the retry day itself: still pending
+        self.assertEqual(SupplierCheque.objects.get(pk=cheque["id"]).status, "PENDING")
+        SupplierCheque.auto_clear(retry + timedelta(days=1))
         obj = SupplierCheque.objects.get(pk=cheque["id"])
         self.assertEqual((obj.status, obj.hold_pending, obj.retry_clear_date), ("CLEARED", False, None))
 
@@ -5294,3 +5299,105 @@ class BulkPartImageTest(TestCase):
         bad = SimpleUploadedFile("x.txt", b"hello", content_type='text/plain')
         self.assertEqual(self.client.post(self.url, {"image": bad, "part_ids": [str(self.a.id)]}, format='multipart').status_code, 400)
         self.assertEqual(self.client.post(self.url, {"image": self._png()}, format='multipart').status_code, 400)
+
+
+class SaleWriteOffTest(TestCase):
+    """Writing off what a customer owes: no money recorded, balance reduced."""
+
+    def setUp(self):
+        self.client = APIClient()
+        self.user = User.objects.create_user(username="wo", password="password")
+        self.client.force_authenticate(user=self.user)
+        self.part = Part.objects.create(name="Brake Pad", part_number="BP-WO", buy_price=500, sell_price=1000, stock_qty=10)
+
+    def _credit_sale(self, **extra):
+        payload = {
+            "customer_name": "Jane", "vehicle_number": "WO-1111", "payment_status": "CREDIT",
+            "items": [{"part_id": str(self.part.id), "quantity": 2, "unit_price": 1000, "discount": 0}],
+        }
+        payload.update(extra)
+        response = self.client.post(reverse('create_sale'), payload, format='json')
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
+        return Sale.objects.get(pk=response.data['id'])
+
+    def _write_off(self, sale, **body):
+        return self.client.post(reverse('write_off_sale', args=[sale.id]), body, format='json')
+
+    def test_full_write_off_settles_without_money(self):
+        sale = self._credit_sale()
+        response = self._write_off(sale, reason="BAD_DEBT")
+        self.assertEqual(response.status_code, 200, response.data)
+        sale.refresh_from_db()
+        self.assertEqual(sale.payment_status, "PAID")
+        self.assertEqual(sale.amount_paid, 0)
+        self.assertEqual(sale.written_off, 2000)
+        self.assertEqual(sale.balance_due, 0)
+        self.assertIsNotNone(sale.credit_settled_at)
+        entry = sale.payments.get()
+        self.assertEqual((entry.kind, entry.reason), ("WRITE_OFF", "BAD_DEBT"))
+        self.assertEqual(response.data['balance_due'], "0.00")
+
+    def test_partial_write_off_then_payment_capped(self):
+        sale = self._credit_sale()
+        self.assertEqual(self._write_off(sale, amount=500, reason="DISPUTE", note="scratched").status_code, 200)
+        sale.refresh_from_db()
+        self.assertEqual((sale.payment_status, sale.balance_due), ("CREDIT", 1500))
+        too_much = self.client.post(reverse('mark_sale_paid', args=[sale.id]), {"amount": 1600, "payment_method": "CASH"}, format='json')
+        self.assertEqual(too_much.status_code, 400)
+        paid = self.client.post(reverse('mark_sale_paid', args=[sale.id]), {"payment_method": "CASH"}, format='json')
+        self.assertEqual(paid.status_code, 200, paid.data)
+        sale.refresh_from_db()
+        self.assertEqual((sale.payment_status, sale.amount_paid, sale.written_off), ("PAID", 1500, 500))
+
+    def test_rejects_bad_requests(self):
+        sale = self._credit_sale()
+        self.assertEqual(self._write_off(sale, amount=2500, reason="DISPUTE").status_code, 400)
+        self.assertEqual(self._write_off(sale, amount=100).status_code, 400)
+        self.assertEqual(self._write_off(sale, amount=100, reason="OTHER").status_code, 400)
+        self.assertEqual(self._write_off(sale, amount=0, reason="DISPUTE").status_code, 400)
+        paid = self.client.post(reverse('create_sale'), {
+            "customer_name": "Paid", "payment_status": "PAID",
+            "items": [{"part_id": str(self.part.id), "quantity": 1, "unit_price": 1000, "discount": 0}],
+        }, format='json')
+        self.assertEqual(self._write_off(Sale.objects.get(pk=paid.data['id']), reason="DISPUTE").status_code, 400)
+
+    def test_undo_reopens_sale(self):
+        sale = self._credit_sale(amount_paid=500, payment_status="PARTIAL", payment_method="CASH")
+        self._write_off(sale, reason="GOODWILL")
+        sale.refresh_from_db()
+        self.assertEqual(sale.payment_status, "PAID")
+        entry = sale.payments.get(kind="WRITE_OFF")
+        response = self.client.delete(reverse('undo_sale_write_off', args=[sale.id, entry.id]))
+        self.assertEqual(response.status_code, 200)
+        sale.refresh_from_db()
+        self.assertEqual((sale.payment_status, sale.written_off, sale.balance_due), ("PARTIAL", 0, 1500))
+        self.assertIsNone(sale.credit_settled_at)
+
+    def test_owed_excludes_written_off(self):
+        from inventory.views import _sale_stats_rows
+        sale = self._credit_sale()
+        self._write_off(sale, amount=800, reason="DISPUTE")
+        rows = _sale_stats_rows(Sale.objects.all(), 'vehicle_number')
+        self.assertEqual(rows["WO-1111"]["owed"], 1200)
+
+    def test_monthly_report_counts_write_off_in_its_month(self):
+        from datetime import datetime
+        sale = self._credit_sale()
+        Sale.objects.filter(pk=sale.id).update(created_at=timezone.make_aware(datetime(2026, 10, 15, 10, 0)))
+        self._write_off(sale, amount=700, reason="BAD_DEBT")
+        from inventory.models import SalePayment
+        SalePayment.objects.filter(sale=sale).update(received_at=timezone.make_aware(datetime(2026, 11, 3, 10, 0)))
+        october = self.client.get(reverse('monthly_report'), {"month": 10, "year": 2026}).data
+        november = self.client.get(reverse('monthly_report'), {"month": 11, "year": 2026}).data
+        self.assertEqual(october["written_off"], 0)
+        self.assertEqual(november["written_off"], 700)
+        self.assertEqual(november["written_off_count"], 1)
+        self.assertEqual(november["profit_after_write_offs"], november["profit_after_cheques"] - 700)
+        self.assertEqual(october["balance_due"], 1300)
+
+    def test_reverse_refused_while_written_off(self):
+        sale = self._credit_sale()
+        self._write_off(sale, amount=100, reason="DISPUTE")
+        response = self.client.post(reverse('reverse_sale', args=[sale.id]))
+        self.assertEqual(response.status_code, 400)
+        self.assertTrue(Sale.objects.filter(pk=sale.id).exists())

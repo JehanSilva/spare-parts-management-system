@@ -222,6 +222,17 @@ class Sale(models.Model):
     cheque_number = models.CharField(max_length=30, blank=True, default='')
     cheque_bank = models.CharField(max_length=100, blank=True, default='', help_text="Bank (and branch) the customer's cheque is drawn on")
     cheque_date = models.DateField(null=True, blank=True, help_text="Date written on the customer's cheque")
+    # What's been written off the balance without money coming in (a dispute
+    # settled for less, an uncollectible debt). amount_paid stays cash only.
+    # The running total of this sale's WRITE_OFF SalePayment rows.
+    written_off = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+
+    @property
+    def balance_due(self):
+        """Still owed: the total, less money received and amounts written off."""
+        from decimal import Decimal
+        due = Decimal(str(self.total_amount or 0)) - Decimal(str(self.amount_paid or 0)) - Decimal(str(self.written_off or 0))
+        return max(due, Decimal('0'))
 
     def __str__(self):
         return f"Sale {str(self.id)[:8]} - {self.customer_name} ({self.status})"
@@ -229,10 +240,23 @@ class Sale(models.Model):
 class SalePayment(models.Model):
     """
     Money received against a credit / part-paid sale after checkout (Mark as
-    Received in Sales History), with how it was paid. What was taken at
-    checkout itself stays on the Sale (amount_paid at the time, payment_method).
+    Received in Sales History), with how it was paid — or, with kind
+    WRITE_OFF, an amount taken off the balance with no money received (see
+    Sale.written_off). What was taken at checkout itself stays on the Sale.
     """
+    KIND_PAYMENT = 'PAYMENT'
+    KIND_WRITE_OFF = 'WRITE_OFF'
+    KIND_CHOICES = [(KIND_PAYMENT, 'Payment'), (KIND_WRITE_OFF, 'Written off')]
+    WRITE_OFF_REASONS = [
+        ('DISPUTE', 'Dispute'),
+        ('BAD_DEBT', 'Uncollectible (bad debt)'),
+        ('GOODWILL', 'Goodwill'),
+        ('OTHER', 'Other'),
+    ]
     sale = models.ForeignKey(Sale, on_delete=models.CASCADE, related_name='payments')
+    kind = models.CharField(max_length=10, choices=KIND_CHOICES, default=KIND_PAYMENT)
+    reason = models.CharField(max_length=10, choices=WRITE_OFF_REASONS, blank=True, default='')
+    note = models.TextField(blank=True, default='')
     amount = models.DecimalField(max_digits=12, decimal_places=2)
     received_at = models.DateTimeField(default=timezone.now)
     payment_method = models.CharField(max_length=15, choices=Sale.PAYMENT_METHOD_CHOICES, blank=True, default='')
@@ -957,12 +981,13 @@ class SupplierCheque(models.Model):
     def auto_clear(cls, today=None):
         """
         Mark pending cheques cleared once their clearing day (the next banking
-        day after the cheque date) has come — unless held back by hand.
+        day after the cheque date) is over — unless held back by hand. On the
+        clearing day itself the cheque is still pending: it can still bounce.
         """
         today = today or timezone.localdate()
-        # Held back as "not cleared" with a new date to try: clear on that day.
+        # Held back as "not cleared" with a new date to try: cleared once that day is over.
         retried = cls.objects.filter(
-            status=cls.STATUS_PENDING, hold_pending=True, retry_clear_date__lte=today,
+            status=cls.STATUS_PENDING, hold_pending=True, retry_clear_date__lt=today,
         ).update(status=cls.STATUS_CLEARED, hold_pending=False, retry_clear_date=None, updated_at=timezone.now())
         # Only a cheque dated before today can have reached its clearing day.
         candidates = list(
@@ -972,7 +997,7 @@ class SupplierCheque(models.Model):
         if not candidates:
             return retried
         holidays = bank_holiday_dates(min(d for _, d in candidates))
-        due = [pk for pk, d in candidates if cheque_clearing_date(d, holidays) <= today]
+        due = [pk for pk, d in candidates if cheque_clearing_date(d, holidays) < today]
         if not due:
             return retried
         return retried + cls.objects.filter(pk__in=due).update(status=cls.STATUS_CLEARED, updated_at=timezone.now())

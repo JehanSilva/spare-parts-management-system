@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState, useRef } from "react";
+import { documentFileName } from "../components/billingVehicle";
 import { useLocation } from "react-router-dom";
 import {
   Search,
@@ -47,7 +48,11 @@ import PartDetailsModal from "../components/PartDetailsModal";
 import TruncatedChip from "../components/TruncatedChip";
 import NoImagePreview from "../components/NoImagePreview";
 import bulkUploadTemplate from "../assets/template/bulk upload template.xlsx";
-import { shopNowLocal } from "../services/clock";
+import { shopNowLocal, shopToday } from "../services/clock";
+
+// The report window's <title> is the suggested PDF file name, e.g.
+// "SSA Parts - Reorder List 2026-12-29".
+const escapeTitle = (t) => String(t).replace(/[&<>]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[ch]);
 
 // --- SIMPLE REORDER LIST PDF (for out-of-stock — send to suppliers) ---
 const generateReorderListPDF = (parts, supplierName) => {
@@ -57,7 +62,7 @@ const generateReorderListPDF = (parts, supplierName) => {
     <!DOCTYPE html>
     <html>
     <head>
-      <title>Reorder List - NSS Auto Spares</title>
+      <title>${escapeTitle(documentFileName(supplierName || "All suppliers", "Reorder List", shopToday()))}</title>
       <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body { font-family: Arial, Helvetica, sans-serif; color: #111; font-size: 11pt; padding: 40px; }
@@ -154,7 +159,7 @@ const generateStockReportPDF = (parts, supplierName) => {
     <!DOCTYPE html>
     <html>
     <head>
-      <title>Low Stock Report - NSS Auto Spares</title>
+      <title>${escapeTitle(documentFileName(supplierName || "All suppliers", "Low Stock Report", shopToday()))}</title>
       <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body { font-family: Arial, Helvetica, sans-serif; color: #111; font-size: 11pt; padding: 30px; }
@@ -1712,7 +1717,7 @@ const InventoryPage = () => {
           </button>
           <a
             href={bulkUploadTemplate}
-            download="bulk upload template.xlsx"
+            download="NSS Parts Bulk Upload Template.xlsx"
             title="Download Template"
             aria-label="Download Template"
             className="p-2 rounded-lg shadow transition flex items-center justify-center text-white bg-gray-600 hover:bg-gray-700 shrink-0"

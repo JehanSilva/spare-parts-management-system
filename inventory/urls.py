@@ -69,6 +69,8 @@ urlpatterns = [
     path('sales/<uuid:pk>/cancel/', views.cancel_sale, name='cancel_sale'),
     path('sales/<uuid:pk>/reverse/', views.reverse_sale, name='reverse_sale'),
     path('sales/<uuid:pk>/mark-paid/', views.mark_sale_paid, name='mark_sale_paid'),
+    path('sales/<uuid:pk>/write-off/', views.write_off_sale, name='write_off_sale'),
+    path('sales/<uuid:pk>/write-off/<int:entry_id>/', views.undo_sale_write_off, name='undo_sale_write_off'),
 
     # Repairs / labour (price recall for the POS repair modal)
     path('repairs/suggestions/', views.get_repair_suggestions, name='get_repair_suggestions'),

@@ -73,7 +73,7 @@ def _sale_stats_rows(sales, key):
                 visits=Count('id'),
                 spent=Coalesce(Sum('total_amount'), Value(Decimal('0')), output_field=DecimalField(max_digits=14, decimal_places=2)),
                 owed=Coalesce(
-                    Sum(F('total_amount') - F('amount_paid'), filter=Q(payment_status__in=('PARTIAL', 'CREDIT'))),
+                    Sum(F('total_amount') - F('amount_paid') - F('written_off'), filter=Q(payment_status__in=('PARTIAL', 'CREDIT'))),
                     Value(Decimal('0')), output_field=DecimalField(max_digits=14, decimal_places=2),
                 ),
                 first_visit=Min('created_at'),
@@ -1708,6 +1708,13 @@ def reverse_sale(request, pk):
     sale entirely so it no longer shows up in Sales History.
     """
     sale = get_object_or_404(Sale, pk=pk)
+    # A redone sale starts from a fresh cart, which can't carry an adjustment
+    # made to this one — it would quietly vanish.
+    if sale.payments.filter(kind=SalePayment.KIND_WRITE_OFF).exists():
+        return Response(
+            {"error": "This sale has an amount written off. Undo the write-off first, then reverse it."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
 
     cart_items = []
     for item in sale.items.all():
@@ -1807,7 +1814,9 @@ def mark_sale_paid(request, pk):
 
     total = Decimal(str(sale.total_amount))
     already_paid = Decimal(str(sale.amount_paid or 0))
-    due = total - already_paid
+    written_off = Decimal(str(sale.written_off or 0))
+    # What's left once anything written off is taken away.
+    due = sale.balance_due
 
     amount = request.data.get('amount')
     if amount in (None, ''):
@@ -1828,9 +1837,9 @@ def mark_sale_paid(request, pk):
         return Response({"error": payment_error}, status=status.HTTP_400_BAD_REQUEST)
 
     new_paid = already_paid + settle_amount
-    SalePayment.objects.create(sale=sale, amount=settle_amount, **payment_fields)
-    if new_paid >= total:
-        sale.amount_paid = total
+    SalePayment.objects.create(sale=sale, kind=SalePayment.KIND_PAYMENT, amount=settle_amount, **payment_fields)
+    if new_paid + written_off >= total:
+        sale.amount_paid = total - written_off
         sale.payment_status = 'PAID'
         sale.credit_settled_at = timezone.now()
     else:
@@ -1838,6 +1847,80 @@ def mark_sale_paid(request, pk):
         sale.payment_status = 'PARTIAL'
     sale.save()
 
+    return Response(SaleSerializer(sale).data)
+
+
+def _settle_status(sale):
+    """payment_status for what's now paid and written off: PAID once nothing
+    is owed, else PARTIAL if any money came in, else CREDIT."""
+    if sale.balance_due <= 0:
+        sale.payment_status = 'PAID'
+        sale.credit_settled_at = sale.credit_settled_at or timezone.now()
+    else:
+        sale.payment_status = 'PARTIAL' if (sale.amount_paid or 0) > 0 else 'CREDIT'
+        sale.credit_settled_at = None
+
+
+@api_view(['POST'])
+@transaction.atomic
+def write_off_sale(request, pk):
+    """
+    Take some or all of what a customer owes off a credit / part-paid sale,
+    with no money received — a dispute settled for less, a debt that won't be
+    collected. POST { amount?: <defaults to the whole balance>, reason:
+    DISPUTE|BAD_DEBT|GOODWILL|OTHER, note }. Kept as a WRITE_OFF SalePayment;
+    amount_paid (cash received) is untouched. The sale keeps its revenue; the
+    monthly report counts the amount as a loss in the month it's written off.
+    """
+    sale = get_object_or_404(Sale.objects.select_for_update(), pk=pk)
+    if sale.status != 'COMPLETED' or sale.payment_status not in ('CREDIT', 'PARTIAL'):
+        return Response({"error": "This sale has no balance to write off."}, status=status.HTTP_400_BAD_REQUEST)
+
+    due = sale.balance_due
+    if due <= 0:
+        return Response({"error": "This sale has no balance to write off."}, status=status.HTTP_400_BAD_REQUEST)
+
+    amount = request.data.get('amount')
+    if amount in (None, ''):
+        write_off = due
+    else:
+        try:
+            write_off = Decimal(str(amount)).quantize(Decimal('0.01'))
+        except (InvalidOperation, TypeError):
+            return Response({"error": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
+        if write_off <= 0:
+            return Response({"error": "Amount must be greater than 0."}, status=status.HTTP_400_BAD_REQUEST)
+        if write_off > due:
+            return Response({"error": f"Amount exceeds the outstanding balance of {due}."}, status=status.HTTP_400_BAD_REQUEST)
+
+    reasons = dict(SalePayment.WRITE_OFF_REASONS)
+    reason = str(request.data.get('reason') or '').strip().upper()
+    if reason not in reasons:
+        return Response({"error": "Choose a reason for the write-off."}, status=status.HTTP_400_BAD_REQUEST)
+    note = str(request.data.get('note') or '').strip()
+    if reason == 'OTHER' and not note:
+        return Response({"error": "Add a note saying why it's being written off."}, status=status.HTTP_400_BAD_REQUEST)
+
+    SalePayment.objects.create(
+        sale=sale, kind=SalePayment.KIND_WRITE_OFF, amount=write_off, reason=reason, note=note,
+    )
+    sale.written_off = Decimal(str(sale.written_off or 0)) + write_off
+    _settle_status(sale)
+    sale.save(update_fields=['written_off', 'payment_status', 'credit_settled_at'])
+    return Response(SaleSerializer(sale).data)
+
+
+@api_view(['DELETE'])
+@transaction.atomic
+def undo_sale_write_off(request, pk, entry_id):
+    """Undo one write-off: the amount is owed again and the sale reopens."""
+    sale = get_object_or_404(Sale.objects.select_for_update(), pk=pk)
+    entry = get_object_or_404(SalePayment, pk=entry_id, sale=sale, kind=SalePayment.KIND_WRITE_OFF)
+    sale.written_off = max(Decimal(str(sale.written_off or 0)) - entry.amount, Decimal('0'))
+    entry.delete()
+    if sale.status == 'COMPLETED':
+        _settle_status(sale)
+    sale.save(update_fields=['written_off', 'payment_status', 'credit_settled_at'])
     return Response(SaleSerializer(sale).data)
 
 
@@ -2569,7 +2652,8 @@ def _sales_summary(start, end):
             "payment_status": sale.payment_status,
             "total_amount": sale_total,
             "amount_paid": paid,
-            "balance_due": max(sale_total - paid, zero),
+            "written_off": sale.written_off or zero,
+            "balance_due": max(sale_total - paid - (sale.written_off or zero), zero),
             "profit": sale_profit,
             "items": sale_items,
         })
@@ -2593,12 +2677,23 @@ def _sales_summary(start, end):
         "labor_profit": t["labor_revenue"] - t["labor_cost"],
         "discount_total": t["discount_total"],
         "collected": t["collected"],
-        "balance_due": max(revenue - t["collected"], zero),
+        # Still owed on these sales, after anything written off.
+        "balance_due": sum((sl["balance_due"] for sl in sales), zero),
         "units_sold": t["units_sold"],
         "price_raised_lines": t["raised_lines"],
         "cancelled_count": Sale.objects.filter(window, status='CANCELLED').count(),
     }
     return totals, sales, items
+
+
+def _written_off_between(start, end):
+    """Amounts written off customers' balances in [start, end) — counted when
+    they're written off, not when the sale was made. (total, count)"""
+    rows = SalePayment.objects.filter(
+        kind=SalePayment.KIND_WRITE_OFF, sale__status='COMPLETED',
+        received_at__gte=start, received_at__lt=end,
+    ).aggregate(total=Sum('amount'), count=Count('id'))
+    return rows['total'] or Decimal('0'), rows['count'] or 0
 
 
 def _strip_local(sales):
@@ -2649,10 +2744,16 @@ def daily_report(request):
             percentage_change = round((float(totals["today_revenue"]) - avg_daily_revenue) / avg_daily_revenue * 100, 2)
         avg_daily_revenue = round(avg_daily_revenue, 2)
 
+    written_off_today, written_off_today_count = _written_off_between(
+        start_date, _local_midnight(target_date + timedelta(days=1))
+    )
+
     return Response({
         "date": target_date.isoformat(),
         "is_today": target_date == timezone.localdate(),
         **totals,
+        "written_off_today": written_off_today,
+        "written_off_today_count": written_off_today_count,
         "percentage_change": percentage_change,
         "avg_daily_revenue": avg_daily_revenue,
         "items": items,
@@ -2845,6 +2946,9 @@ def monthly_report(request):
     salaries = _month_salary_cost(year, month)
     after = totals["today_profit"] - salaries["salary_cost"]
     cheques = _month_cheque_cost(year, month, totals["total_investment"], after, totals["today_revenue"])
+    # Balances written off this month: a loss in the month they're written off.
+    written_off, written_off_count = _written_off_between(_local_midnight(first), _local_midnight(next_first))
+    after_write_offs = cheques["profit_after_cheques"] - written_off
 
     return Response({
         "year": year,
@@ -2872,6 +2976,12 @@ def monthly_report(request):
             round(float(after) / float(totals["today_revenue"]) * 100, 2) if totals["today_revenue"] > 0 else 0.0
         ),
         **cheques,
+        "written_off": written_off,
+        "written_off_count": written_off_count,
+        "profit_after_write_offs": after_write_offs,
+        "profit_after_write_offs_margin": (
+            round(float(after_write_offs) / float(totals["today_revenue"]) * 100, 2) if totals["today_revenue"] > 0 else 0.0
+        ),
     })
 
 def parse_vehicle_string(vehicle_str, existing_makes):

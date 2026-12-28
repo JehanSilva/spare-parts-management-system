@@ -101,9 +101,11 @@ const Invoice = forwardRef(({ sale, cartItems }, ref) => {
   const vehicleInfo = getVehicleInfo(sale);
 
   const paymentStatus = sale ? sale.payment_status : "PAID";
+  // Taken off what's owed with no money in (dispute / uncollectible).
+  const writtenOff = parseFloat(sale?.written_off || 0);
   const amountPaid =
-    paymentStatus === "PAID" ? grandTotal : parseFloat(sale?.amount_paid || 0);
-  const balanceDue = Math.max(grandTotal - amountPaid, 0);
+    paymentStatus === "PAID" ? Math.max(grandTotal - writtenOff, 0) : parseFloat(sale?.amount_paid || 0);
+  const balanceDue = Math.max(grandTotal - amountPaid - writtenOff, 0);
   // Only a pay-later or part-paid invoice shows what's still owed; a paid one
   // (including a credit sale settled since) would just read "LKR 0.00".
   const showDue = paymentStatus === "CREDIT" || paymentStatus === "PARTIAL";
@@ -113,6 +115,8 @@ const Invoice = forwardRef(({ sale, cartItems }, ref) => {
       ? "Pay Later (Credit)"
       : paymentStatus === "PARTIAL"
       ? "Balance On Credit"
+      : writtenOff > 0
+      ? "Settled (Adjusted)"
       : "Paid In Full";
 
   // The fine-print terms, run together as one paragraph.
@@ -249,7 +253,7 @@ const Invoice = forwardRef(({ sale, cartItems }, ref) => {
               <span className="text-right">{paymentMethodText(sale)}</span>
             </div>
           )}
-          {showDue ? (
+          {showDue || writtenOff > 0 ? (
             <>
               <div className="flex justify-between px-3 py-1.5">
                 <span className="text-gray-600">Total</span>
@@ -259,6 +263,12 @@ const Invoice = forwardRef(({ sale, cartItems }, ref) => {
                 <span className="text-gray-600">Amount Paid</span>
                 <span>{formatAmount(amountPaid)}</span>
               </div>
+              {writtenOff > 0 && (
+                <div className="flex justify-between px-3 py-1.5">
+                  <span className="text-gray-600">Written off / adjusted</span>
+                  <span>- {formatAmount(writtenOff)}</span>
+                </div>
+              )}
               <div className="flex justify-between px-3 py-2.5 mt-1 bg-black text-white font-bold">
                 <span>Balance Due</span>
                 <span>LKR {formatAmount(balanceDue)}</span>

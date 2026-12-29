@@ -198,6 +198,14 @@ export const writeOffSale = async (id, { amount, reason, note } = {}) =>
   (await API.post(`/sales/${id}/write-off/`, { ...(amount != null ? { amount } : {}), reason, note })).data;
 export const undoSaleWriteOff = async (saleId, entryId) =>
   (await API.delete(`/sales/${saleId}/write-off/${entryId}/`)).data;
+// Settle many bills at once: a customer's open bills, advance and recent lump payments…
+export const fetchCustomerOpenBills = async (customerId) =>
+  (await API.get(`/customers/${customerId}/settle/`)).data;
+// …and pay a lump sum across them, oldest first. { amount, use_advance, note, preview, ...payment }
+export const settleCustomerBills = async (customerId, body) =>
+  (await API.post(`/customers/${customerId}/settle/`, body)).data;
+export const undoCustomerPayment = async (paymentId) =>
+  (await API.delete(`/customers/payments/${paymentId}/`)).data;
 // Past repair/labour charges, grouped by description — powers the price-recall
 // dropdown in the POS "Add Repair / Labor" modal. Pass the cart's plate to have
 // that vehicle's own bills floated to the top of each suggestion.

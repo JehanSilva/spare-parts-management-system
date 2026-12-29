@@ -11,10 +11,10 @@ from django.utils.dateparse import parse_date, parse_datetime
 from datetime import date, datetime, timedelta
 from django.db.models.functions import TruncDate, Coalesce, Replace, Upper
 from rest_framework import status
-from django.db.models import Sum, F, Value, DecimalField, Count, Min, Max
+from django.db.models import Sum, F, Value, DecimalField, Count, Min, Max, Prefetch
 from django.core.files.base import ContentFile
-from .models import InterchangeGroup, Part, Supplier, Sale, SaleItem, SalePayment, ActiveCart, Employee, Attendance, Payroll, Holiday, RestockRecord, Customer, CustomerVehicle, Estimate, RepairService, VehicleInspection, INSPECTION_NUMBER_START, Quotation, QuotationItem, PurchaseOrder, PurchaseOrderItem, SupplierInvoice, SupplierCheque, ChequeAllocation, ChequeBank, ChequeBook, ShopSettings
-from .serializers import PartSerializer, SupplierSerializer, SaleSerializer, PartMinimalSerializer, ActiveCartSerializer, EmployeeSerializer, AttendanceSerializer, PayrollSerializer, HolidaySerializer, RestockEntrySerializer, RestockRecordSerializer, CustomerSerializer, CustomerVehicleSerializer, EstimateSerializer, RepairServiceSerializer, VehicleInspectionSerializer, QuotationSerializer, build_vehicle_registry_context, PurchaseOrderSerializer, SupplierInvoiceSerializer, SupplierChequeSerializer, ChequeBankSerializer, ChequeBookSerializer, invoice_payment_info
+from .models import InterchangeGroup, Part, Supplier, Sale, SaleItem, SalePayment, CustomerPayment, ActiveCart, Employee, Attendance, Payroll, Holiday, RestockRecord, Customer, CustomerVehicle, Estimate, RepairService, VehicleInspection, INSPECTION_NUMBER_START, Quotation, QuotationItem, PurchaseOrder, PurchaseOrderItem, SupplierInvoice, SupplierCheque, ChequeAllocation, ChequeBank, ChequeBook, ShopSettings
+from .serializers import CustomerPaymentSerializer, PartSerializer, SupplierSerializer, SaleSerializer, PartMinimalSerializer, ActiveCartSerializer, EmployeeSerializer, AttendanceSerializer, PayrollSerializer, HolidaySerializer, RestockEntrySerializer, RestockRecordSerializer, CustomerSerializer, CustomerVehicleSerializer, EstimateSerializer, RepairServiceSerializer, VehicleInspectionSerializer, QuotationSerializer, build_vehicle_registry_context, PurchaseOrderSerializer, SupplierInvoiceSerializer, SupplierChequeSerializer, ChequeBankSerializer, ChequeBookSerializer, invoice_payment_info
 from decimal import Decimal, InvalidOperation
 from .models import Vehicle, normalize_repair_description
 from .text import title_case_name
@@ -1641,7 +1641,7 @@ def create_sale(request):
 def get_all_sales(request):
     # Order by creation date descending (newest first). select_related on the
     # customer keeps SaleSerializer.customer_phone from firing a query per sale.
-    sales = list(Sale.objects.select_related('customer').prefetch_related('payments').all().order_by('-created_at'))
+    sales = list(Sale.objects.select_related('customer').prefetch_related(Prefetch('payments', queryset=SalePayment.objects.select_related('customer_payment'))).all().order_by('-created_at'))
     # Same idea for the vehicle registry, which has no FK to join on.
     serializer = SaleSerializer(sales, many=True, context=build_vehicle_registry_context(sales))
     return Response(serializer.data)
@@ -1922,6 +1922,163 @@ def undo_sale_write_off(request, pk, entry_id):
         _settle_status(sale)
     sale.save(update_fields=['written_off', 'payment_status', 'credit_settled_at'])
     return Response(SaleSerializer(sale).data)
+
+
+# --- SETTLE MANY BILLS AT ONCE (lump-sum customer payments) ---
+
+def _open_bills(customer, lock=False):
+    """The customer's completed sales with something still owed, oldest first."""
+    qs = Sale.objects.filter(customer=customer, status='COMPLETED', payment_status__in=('CREDIT', 'PARTIAL'))
+    if lock:
+        qs = qs.select_for_update()
+    return [s for s in qs.order_by('created_at', 'id') if s.balance_due > 0]
+
+
+def _plan_settlement(bills, advance, cash):
+    """
+    Spread `advance` (spent first) then `cash` over `bills`, oldest first.
+    Returns (rows, advance_used, cash_used, leftover cash). Each row:
+    (sale, from_advance, from_cash).
+    """
+    zero = Decimal('0')
+    rows, adv_left, cash_left = [], advance, cash
+    for sale in bills:
+        due = sale.balance_due
+        a = min(adv_left, due)
+        c = min(cash_left, due - a)
+        if a <= 0 and c <= 0:
+            break
+        adv_left -= a
+        cash_left -= c
+        rows.append((sale, a, c))
+    return rows, advance - adv_left, cash - cash_left, max(cash_left, zero)
+
+
+def _bill_row(sale, a, c):
+    paid = a + c
+    return {
+        "sale_id": str(sale.id),
+        "invoice": str(sale.id)[:8].upper(),
+        "date": sale.created_at,
+        "vehicle_number": sale.vehicle_number or "",
+        # How the bill gets to what's owed: total − paid − written off.
+        "total": sale.total_amount,
+        "paid": sale.amount_paid or Decimal('0'),
+        "written_off": sale.written_off or Decimal('0'),
+        "payment_status": sale.payment_status,
+        "credit_note": sale.credit_note or "",
+        "owed": sale.balance_due,
+        "paying": paid,
+        "from_advance": a,
+        "remaining": max(sale.balance_due - paid, Decimal('0')),
+    }
+
+
+@api_view(['GET', 'POST'])
+def settle_customer_bills(request, pk):
+    """
+    GET: the customer's open bills (oldest first), what they owe, their
+    advance, and recent lump-sum payments — for the Settle bills dialog.
+
+    POST { amount, use_advance, payment_method..., note, preview }: pay
+    `amount` across the open bills oldest first — the oldest are settled in
+    full, the next takes what's left as a part payment. With use_advance the
+    customer's advance is spent first. Anything beyond what they owe is kept
+    as advance. preview=true returns the split without saving it.
+    """
+    customer = get_object_or_404(Customer, pk=pk)
+    zero = Decimal('0')
+
+    if request.method == 'GET':
+        bills = _open_bills(customer)
+        recent = customer.lump_payments.prefetch_related('sale_payments')[:10]
+        return Response({
+            "owed": sum((b.balance_due for b in bills), zero),
+            "advance_balance": customer.advance_balance,
+            "bills": [_bill_row(b, zero, zero) for b in bills],
+            "recent_payments": CustomerPaymentSerializer(recent, many=True).data,
+        })
+
+    try:
+        cash = Decimal(str(request.data.get('amount') or 0)).quantize(Decimal('0.01'))
+    except (InvalidOperation, TypeError):
+        return Response({"error": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
+    if cash < 0:
+        return Response({"error": "Amount can't be negative."}, status=status.HTTP_400_BAD_REQUEST)
+    use_advance = str(request.data.get('use_advance', '')).lower() in ('1', 'true', 'yes')
+    preview = str(request.data.get('preview', '')).lower() in ('1', 'true', 'yes')
+
+    with transaction.atomic():
+        if not preview:
+            customer = Customer.objects.select_for_update().get(pk=customer.pk)
+        bills = _open_bills(customer, lock=not preview)
+        advance = customer.advance_balance if use_advance else zero
+        rows, adv_used, cash_used, leftover = _plan_settlement(bills, advance, cash)
+        if cash <= 0 and adv_used <= 0:
+            return Response({"error": "Enter the amount the customer paid."}, status=status.HTTP_400_BAD_REQUEST)
+
+        result = {
+            "amount": cash,
+            "owed": sum((b.balance_due for b in bills), zero),
+            "advance_used": adv_used,
+            "applied": adv_used + cash_used,
+            "advance_added": leftover,
+            "advance_balance": customer.advance_balance - adv_used + leftover,
+            "bills": [_bill_row(sale, a, c) for sale, a, c in rows],
+            "settled_count": sum(1 for sale, a, c in rows if a + c >= sale.balance_due),
+        }
+        if preview:
+            return Response(result)
+
+        payment_fields, payment_error = _resolve_payment_method(request.data, cash > 0)
+        if payment_error:
+            return Response({"error": payment_error}, status=status.HTTP_400_BAD_REQUEST)
+
+        lump = CustomerPayment.objects.create(
+            customer=customer, amount=cash, advance_used=adv_used, applied=adv_used + cash_used,
+            advance_added=leftover, note=str(request.data.get('note') or '').strip(), **payment_fields,
+        )
+        blank_method = {k: ('' if k != 'cheque_date' else None) for k in payment_fields}
+        for sale, a, c in rows:
+            if a > 0:
+                SalePayment.objects.create(sale=sale, customer_payment=lump, from_advance=True, amount=a, **blank_method)
+            if c > 0:
+                SalePayment.objects.create(sale=sale, customer_payment=lump, amount=c, **payment_fields)
+            sale.amount_paid = Decimal(str(sale.amount_paid or 0)) + a + c
+            _settle_status(sale)
+            sale.save(update_fields=['amount_paid', 'payment_status', 'credit_settled_at'])
+        customer.advance_balance = customer.advance_balance - adv_used + leftover
+        customer.save(update_fields=['advance_balance'])
+        result["id"] = lump.id
+    return Response(result, status=status.HTTP_201_CREATED)
+
+
+@api_view(['DELETE'])
+@transaction.atomic
+def undo_customer_payment(request, pk):
+    """Undo a lump-sum payment: each bill it paid owes that amount again, the
+    advance it used comes back and the advance it added is taken away."""
+    lump = get_object_or_404(CustomerPayment, pk=pk)
+    if lump.customer_id is None:
+        return Response({"error": "This payment's customer was deleted."}, status=status.HTTP_400_BAD_REQUEST)
+    customer = Customer.objects.select_for_update().get(pk=lump.customer_id)
+    if customer.advance_balance < lump.advance_added:
+        return Response(
+            {"error": "The advance from this payment has already been used on other bills. Undo those first."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    entries = list(lump.sale_payments.all())
+    for entry in entries:
+        sale = Sale.objects.select_for_update().get(pk=entry.sale_id)
+        sale.amount_paid = max(Decimal(str(sale.amount_paid or 0)) - entry.amount, Decimal('0'))
+        if sale.status == 'COMPLETED':
+            _settle_status(sale)
+        sale.save(update_fields=['amount_paid', 'payment_status', 'credit_settled_at'])
+    customer.advance_balance = customer.advance_balance + lump.advance_used - lump.advance_added
+    customer.save(update_fields=['advance_balance'])
+    SalePayment.objects.filter(pk__in=[e.pk for e in entries]).delete()
+    lump.delete()
+    return Response({"advance_balance": customer.advance_balance})
 
 
 # --- REPAIR / LABOUR VIEWS ---

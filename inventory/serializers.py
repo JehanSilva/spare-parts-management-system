@@ -1,7 +1,7 @@
 from rest_framework import serializers
 from django.db.models.functions import Upper
 from decimal import Decimal
-from .models import Supplier, Part, Vehicle, Customer, CustomerVehicle, Sale, SaleItem, SalePayment, ActiveCart, Employee, Attendance, Payroll, Holiday, RestockRecord, Estimate, RepairService, VehicleInspection, Quotation, QuotationItem, PurchaseOrder, PurchaseOrderItem, SupplierInvoice, SupplierCheque, ChequeAllocation, ChequeBank, ChequeBook, bank_holiday_dates
+from .models import Supplier, Part, Vehicle, Customer, CustomerVehicle, Sale, SaleItem, SalePayment, CustomerPayment, ActiveCart, Employee, Attendance, Payroll, Holiday, RestockRecord, Estimate, RepairService, VehicleInspection, Quotation, QuotationItem, PurchaseOrder, PurchaseOrderItem, SupplierInvoice, SupplierCheque, ChequeAllocation, ChequeBank, ChequeBook, bank_holiday_dates
 
 # --- 1. SUPPLIER ---
 class SupplierSerializer(serializers.ModelSerializer):
@@ -62,7 +62,8 @@ class CustomerSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Customer
-        fields = ['id', 'name_prefix', 'name', 'display_name', 'phone', 'email', 'address', 'created_at', 'updated_at', 'vehicles', 'total_sales', 'stats']
+        fields = ['id', 'name_prefix', 'name', 'display_name', 'phone', 'email', 'address', 'created_at', 'updated_at', 'vehicles', 'total_sales', 'stats', 'advance_balance']
+        read_only_fields = ['advance_balance']
 
     def _stats(self, obj):
         stats = self.context.get('customer_stats')
@@ -202,7 +203,22 @@ class SalePaymentSerializer(serializers.ModelSerializer):
     class Meta:
         model = SalePayment
         fields = ['id', 'kind', 'reason', 'note', 'amount', 'received_at', 'payment_method', 'payment_reference',
-                  'cheque_number', 'cheque_bank', 'cheque_date']
+                  'cheque_number', 'cheque_bank', 'cheque_date', 'customer_payment', 'from_advance', 'lump_amount']
+
+    # The whole lump sum this was part of, for "part of a LKR 120,000 payment".
+    lump_amount = serializers.DecimalField(source='customer_payment.amount', max_digits=12, decimal_places=2, read_only=True, default=None)
+
+
+class CustomerPaymentSerializer(serializers.ModelSerializer):
+    bills = serializers.SerializerMethodField()
+
+    class Meta:
+        model = CustomerPayment
+        fields = ['id', 'amount', 'advance_used', 'applied', 'advance_added', 'received_at', 'payment_method',
+                  'payment_reference', 'cheque_number', 'cheque_bank', 'cheque_date', 'note', 'bills']
+
+    def get_bills(self, obj):
+        return len({p.sale_id for p in obj.sale_payments.all()})
 
 
 class SaleSerializer(serializers.ModelSerializer):

@@ -9,7 +9,12 @@ import {
   deleteCustomerVehicle,
   updateCustomerVehicle,
   fetchCustomerHistory,
+  fetchCustomerOpenBills,
+  settleCustomerBills,
+  undoCustomerPayment,
 } from "../services/api";
+import PaymentMethodPicker, { emptyPayment, paymentError, paymentPayload, pickMethodByKey } from "../components/PaymentMethodPicker";
+import { paymentMethodText } from "../components/paymentMethod";
 import NamePrefixSelect from "../components/forms/NamePrefixSelect";
 import { customerDisplayName } from "../components/customerName";
 import {
@@ -37,6 +42,8 @@ import {
   Wallet,
   AlertCircle,
   Trophy,
+  HandCoins,
+  CheckCircle2,
 } from "lucide-react";
 import AlertComponent from "../components/AlertComponent";
 import ConfirmModal from "../components/ConfirmModal";
@@ -425,12 +432,391 @@ const VehicleTile = ({ v, highlight, onEdit, onRemove, onOpen }) => {
   );
 };
 
+// --- Settle many bills at once ---
+// The money is spread over the customer's open bills oldest first: the oldest
+// are settled in full and the next takes what's left as a part payment.
+// Their advance (if used) is spent before the new money; whatever is left
+// over is kept as advance for their next bills. Mirrors _plan_settlement in
+// the backend, which redoes the split when it's saved.
+const planSettlement = (bills, advance, cash) => {
+  let adv = advance;
+  let money = cash;
+  const rows = [];
+  for (const b of bills) {
+    const due = amount(b.owed);
+    const a = Math.min(adv, due);
+    const c = Math.min(money, due - a);
+    if (a <= 0 && c <= 0) break;
+    adv -= a;
+    money -= c;
+    rows.push({ ...b, paying: a + c, fromAdvance: a, remaining: Math.max(due - a - c, 0) });
+  }
+  return { rows, advanceUsed: advance - adv, leftover: Math.max(money, 0) };
+};
+
+const billDate = (d) => new Date(d).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
+
+const SettleBillsModal = ({ customer, onClose, onSaved }) => {
+  const [data, setData] = useState(null);
+  const [loadError, setLoadError] = useState("");
+  const [cash, setCash] = useState("");
+  const [useAdvance, setUseAdvance] = useState(true);
+  const [payment, setPayment] = useState(emptyPayment);
+  const [note, setNote] = useState("");
+  const [problem, setProblem] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [done, setDone] = useState(null);
+  const [undoTarget, setUndoTarget] = useState(null);
+
+  const load = useCallback(() => {
+    fetchCustomerOpenBills(customer.id)
+      .then(setData)
+      .catch(() => setLoadError("Couldn't load this customer's bills."));
+  }, [customer.id]);
+  useEffect(load, [load]);
+
+  const money = (n) => `LKR ${(Math.round(amount(n) * 100) / 100).toLocaleString("en-LK")}`;
+  const advanceBalance = amount(data?.advance_balance);
+  const owed = amount(data?.owed);
+  const cashValue = Math.max(parseFloat(cash) || 0, 0);
+  const advance = useAdvance ? advanceBalance : 0;
+  const plan = data ? planSettlement(data.bills, advance, cashValue) : { rows: [], advanceUsed: 0, leftover: 0 };
+  const applied = plan.rows.reduce((n, r) => n + r.paying, 0);
+  const settled = plan.rows.filter((r) => r.remaining <= 0.001).length;
+  const partial = plan.rows.find((r) => r.remaining > 0.001);
+  const canSave = cashValue > 0 || plan.advanceUsed > 0;
+
+  const save = async () => {
+    if (!canSave) return setProblem("Enter the amount the customer paid.");
+    if (cashValue > 0) {
+      const p = paymentError(payment);
+      if (p) return setProblem(p);
+    }
+    setSaving(true);
+    try {
+      const result = await settleCustomerBills(customer.id, {
+        amount: cashValue,
+        use_advance: useAdvance && advanceBalance > 0,
+        note: note.trim(),
+        ...(cashValue > 0 ? paymentPayload(payment) : {}),
+      });
+      setDone(result);
+      onSaved();
+    } catch (err) {
+      setProblem(err.response?.data?.error || "Couldn't record the payment.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const undo = async () => {
+    setSaving(true);
+    try {
+      await undoCustomerPayment(undoTarget.id);
+      setUndoTarget(null);
+      setData(null);
+      load();
+      onSaved();
+    } catch (err) {
+      setProblem(err.response?.data?.error || "Couldn't undo that payment.");
+      setUndoTarget(null);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-[10000] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm"
+      onKeyDown={(e) => {
+        if (e.key === "Escape") return onClose();
+        if (!done && cashValue > 0) pickMethodByKey(e, (next) => { setPayment(next); setProblem(""); }, payment);
+      }}
+    >
+      <div className="bg-white rounded-2xl shadow-xl w-full max-w-2xl max-h-[92vh] flex flex-col overflow-hidden">
+        <div className="bg-green-700 p-4 text-white flex justify-between items-center shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <HandCoins size={20} />
+            <h3 className="font-bold text-lg truncate">Settle bills — {customerDisplayName(customer)}</h3>
+          </div>
+          <button onClick={onClose} className="hover:bg-green-600 p-1 rounded-full"><X size={20} /></button>
+        </div>
+
+        <div className="p-5 sm:p-6 space-y-4 overflow-y-auto text-left">
+          {loadError ? (
+            <p className="text-sm font-semibold text-red-600">{loadError}</p>
+          ) : !data ? (
+            <p className="text-sm text-gray-400">Loading bills…</p>
+          ) : done ? (
+            <div className="text-center py-4 space-y-3">
+              <CheckCircle2 size={44} className="mx-auto text-green-600" />
+              <p className="text-lg font-bold text-gray-900">{money(done.applied)} put against {done.bills.length} bill{done.bills.length === 1 ? "" : "s"}</p>
+              <p className="text-sm text-gray-600">
+                {done.settled_count} settled in full
+                {done.bills.length > done.settled_count && ", 1 part-paid"}.
+                {" "}Still owed: <span className="font-bold">{money(amount(done.owed) - amount(done.applied))}</span>
+              </p>
+              {amount(done.advance_added) > 0 && (
+                <p className="text-sm font-semibold text-emerald-700">{money(done.advance_added)} kept as advance for their next bills.</p>
+              )}
+              <button onClick={onClose} className="mt-2 px-6 py-2.5 bg-green-600 text-white rounded-xl font-bold hover:bg-green-700">Done</button>
+            </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                <div className="rounded-xl bg-red-50 border border-red-100 p-3">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-red-600">Owes</p>
+                  <p className="text-lg font-extrabold text-red-800">{money(owed)}</p>
+                  <p className="text-[11px] text-red-600">{data.bills.length} open bill{data.bills.length === 1 ? "" : "s"}</p>
+                </div>
+                {advanceBalance > 0 && (
+                  <div className="rounded-xl bg-emerald-50 border border-emerald-100 p-3">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-700">Advance</p>
+                    <p className="text-lg font-extrabold text-emerald-800">{money(advanceBalance)}</p>
+                    <p className="text-[11px] text-emerald-700">Paid earlier, not yet used</p>
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <label className="text-xs font-bold uppercase tracking-wider text-gray-500 mb-1.5 block">Amount the customer paid</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  autoFocus
+                  value={cash}
+                  onChange={(e) => { setCash(e.target.value); setProblem(""); }}
+                  placeholder={owed > 0 ? `e.g. ${Math.round(owed).toLocaleString("en-LK")}` : "0"}
+                  className="w-full px-4 py-3 text-lg font-bold border border-gray-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-green-500"
+                />
+                {advanceBalance > 0 && (
+                  <label className="mt-2 flex items-center gap-2 text-sm text-gray-700 cursor-pointer">
+                    <input type="checkbox" checked={useAdvance} onChange={(e) => setUseAdvance(e.target.checked)} className="accent-green-600 w-4 h-4" />
+                    Use their {money(advanceBalance)} advance first
+                  </label>
+                )}
+              </div>
+
+              {plan.rows.length > 0 && (
+                <div className="rounded-xl border border-gray-200 overflow-hidden">
+                  <div className="px-3 py-2 bg-gray-50 text-xs font-semibold text-gray-600 flex flex-wrap gap-x-3">
+                    <span>Oldest bills first</span>
+                    <span className="text-green-700">{settled} settled</span>
+                    {partial && <span className="text-blue-700">1 part-paid ({money(partial.remaining)} left on it)</span>}
+                    <span className="ml-auto">Still owed after: <span className="font-bold text-gray-900">{money(owed - applied)}</span></span>
+                  </div>
+                  <div className="max-h-56 overflow-y-auto">
+                    <table className="w-full text-xs sm:text-sm">
+                      <thead className="text-[10px] uppercase tracking-wider text-gray-400 sticky top-0 bg-white">
+                        <tr>
+                          <th className="text-left px-3 py-1.5">Bill</th>
+                          <th className="text-right px-3 py-1.5">Owed</th>
+                          <th className="text-right px-3 py-1.5">Paying</th>
+                          <th className="text-right px-3 py-1.5">After</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-gray-100">
+                        {plan.rows.map((r) => (
+                          <tr key={r.sale_id}>
+                            <td className="px-3 py-1.5">
+                              <span className="font-semibold text-gray-800">{billDate(r.date)}</span>
+                              <span className="text-gray-400 font-mono ml-1.5">#{r.invoice.toLowerCase()}</span>
+                              {r.vehicle_number && <span className="text-gray-500 ml-1.5">{r.vehicle_number}</span>}
+                            </td>
+                            <td className="px-3 py-1.5 text-right tabular-nums text-gray-600">{money(r.owed)}</td>
+                            <td className="px-3 py-1.5 text-right tabular-nums font-bold">{money(r.paying)}</td>
+                            <td className="px-3 py-1.5 text-right whitespace-nowrap">
+                              {r.remaining <= 0.001 ? (
+                                <span className="text-green-700 font-bold">Settled</span>
+                              ) : (
+                                <span className="text-blue-700 font-bold">{money(r.remaining)} left</span>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  {plan.leftover > 0 && (
+                    <div className="px-3 py-2 bg-emerald-50 text-sm text-emerald-800 font-semibold border-t border-emerald-100">
+                      {money(plan.leftover)} more than they owe — kept as advance for their next bills.
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {cashValue > 0 && (
+                <div>
+                  <p className="text-xs font-bold uppercase tracking-wider text-gray-500 mb-2">Paid by</p>
+                  <PaymentMethodPicker value={payment} accent="green" onChange={(next) => { setPayment(next); setProblem(""); }} />
+                </div>
+              )}
+
+              <input
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                placeholder="Note (optional)"
+                className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-1 focus:ring-gray-400"
+              />
+
+              {problem && <p className="text-sm font-semibold text-red-600">{problem}</p>}
+
+              <div className="flex gap-3">
+                <button onClick={onClose} className="flex-1 py-2.5 border border-gray-300 rounded-xl font-bold text-gray-600 hover:bg-gray-50">Cancel</button>
+                <button
+                  onClick={save}
+                  disabled={saving || !canSave}
+                  className="flex-1 py-2.5 bg-green-600 text-white rounded-xl font-bold hover:bg-green-700 disabled:opacity-50 flex items-center justify-center gap-2"
+                >
+                  <HandCoins size={16} /> {saving ? "Saving…" : cashValue > 0 ? `Record ${money(cashValue)}` : "Apply advance"}
+                </button>
+              </div>
+
+              {data.recent_payments.length > 0 && (
+                <div className="pt-2 border-t border-gray-100">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-gray-400 mb-1.5">Earlier lump payments</p>
+                  <div className="space-y-1">
+                    {data.recent_payments.map((p) => (
+                      <div key={p.id} className="flex flex-wrap items-baseline gap-x-2 text-xs text-gray-700">
+                        <span className="text-gray-500 w-24 shrink-0">{billDate(p.received_at)}</span>
+                        <span className="font-bold tabular-nums">{money(p.amount)}</span>
+                        <span>{paymentMethodText(p) || (amount(p.amount) > 0 ? "Not recorded" : "From advance")}</span>
+                        <span className="text-gray-400">
+                          · {p.bills} bill{p.bills === 1 ? "" : "s"}
+                          {amount(p.advance_added) > 0 && ` · ${money(p.advance_added)} to advance`}
+                        </span>
+                        {undoTarget?.id === p.id ? (
+                          <span className="ml-auto flex gap-2">
+                            <button onClick={undo} disabled={saving} className="font-bold text-red-600 hover:underline">Confirm undo</button>
+                            <button onClick={() => setUndoTarget(null)} className="font-bold text-gray-500 hover:underline">Keep</button>
+                          </span>
+                        ) : (
+                          <button onClick={() => setUndoTarget(p)} className="ml-auto font-bold text-gray-500 underline underline-offset-2 hover:text-red-600">
+                            Undo
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// --- What the customer owes, bill by bill, adding up to the Owes figure ---
+// Each open bill: its total, less what's been paid and anything written off,
+// is what's still owed on it. Oldest first — the order Settle pays them in.
+const OwedBreakdown = ({ customer, owed, onOpenBill, onSettle }) => {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    fetchCustomerOpenBills(customer.id).then(setData).catch(() => setError("Couldn't load the bills."));
+  }, [customer.id, owed]);
+
+  if (error) return <p className="px-4 sm:px-5 py-3 text-xs font-semibold text-red-600">{error}</p>;
+  if (!data) return <p className="px-4 sm:px-5 py-3 text-xs text-gray-400">Loading bills…</p>;
+
+  const bills = data.bills;
+  const sum = (key) => bills.reduce((n, b) => n + amount(b[key]), 0);
+  const anyWrittenOff = bills.some((b) => amount(b.written_off) > 0);
+  const advance = amount(data.advance_balance);
+  const money = (n) => formatLKR(amount(n));
+  const cell = "px-2 py-1.5 text-right tabular-nums whitespace-nowrap";
+
+  return (
+    <div className="px-4 sm:px-5 py-3 bg-red-50/40 border-b border-red-100">
+      <p className="text-[11px] font-bold uppercase tracking-wider text-red-700 mb-2">
+        How {money(owed)} is owed · {bills.length} open bill{bills.length === 1 ? "" : "s"}, oldest first
+      </p>
+      <div className="overflow-x-auto rounded-xl border border-red-100 bg-white">
+        <table className="w-full text-xs">
+          <thead className="text-[10px] uppercase tracking-wider text-gray-400 bg-gray-50">
+            <tr>
+              <th className="px-2 py-1.5 text-left">Bill</th>
+              <th className={cell}>Total</th>
+              <th className={cell}>Paid</th>
+              {anyWrittenOff && <th className={cell}>Written off</th>}
+              <th className={cell}>Owes</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-gray-100">
+            {bills.map((b) => (
+              <tr
+                key={b.sale_id}
+                onClick={() => onOpenBill(b)}
+                title={b.credit_note ? `Note: ${b.credit_note}` : "Open this bill in Sales History"}
+                className="cursor-pointer hover:bg-amber-50"
+              >
+                <td className="px-2 py-1.5">
+                  <span className="font-semibold text-gray-800 whitespace-nowrap">{billDate(b.date)}</span>
+                  <span className="text-gray-400 font-mono ml-1.5">#{b.invoice.toLowerCase()}</span>
+                  {b.vehicle_number && <span className="text-gray-500 ml-1.5 whitespace-nowrap">{b.vehicle_number}</span>}
+                  {b.payment_status === "PARTIAL" && (
+                    <span className="ml-1.5 px-1.5 py-0.5 rounded bg-blue-100 text-blue-700 text-[9px] font-bold uppercase">Part-paid</span>
+                  )}
+                </td>
+                <td className={`${cell} text-gray-600`}>{money(b.total)}</td>
+                <td className={`${cell} ${amount(b.paid) > 0 ? "text-blue-700" : "text-gray-300"}`}>
+                  {amount(b.paid) > 0 ? `− ${money(b.paid)}` : "—"}
+                </td>
+                {anyWrittenOff && (
+                  <td className={`${cell} ${amount(b.written_off) > 0 ? "text-amber-700" : "text-gray-300"}`}>
+                    {amount(b.written_off) > 0 ? `− ${money(b.written_off)}` : "—"}
+                  </td>
+                )}
+                <td className={`${cell} font-bold text-red-700`}>{money(b.owed)}</td>
+              </tr>
+            ))}
+          </tbody>
+          <tfoot className="border-t-2 border-gray-200 bg-gray-50 font-bold">
+            <tr>
+              <td className="px-2 py-1.5 text-gray-700">Total</td>
+              <td className={`${cell} text-gray-700`}>{money(sum("total"))}</td>
+              <td className={`${cell} text-blue-700`}>{sum("paid") > 0 ? `− ${money(sum("paid"))}` : "—"}</td>
+              {anyWrittenOff && <td className={`${cell} text-amber-700`}>− {money(sum("written_off"))}</td>}
+              <td className={`${cell} text-red-700`}>{money(sum("owed"))}</td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-gray-600">
+        <span>
+          {money(sum("total"))} billed
+          {sum("paid") > 0 && ` − ${money(sum("paid"))} paid`}
+          {anyWrittenOff && ` − ${money(sum("written_off"))} written off`} = <span className="font-bold text-red-700">{money(sum("owed"))} owed</span>
+        </span>
+        {advance > 0 && <span className="text-emerald-700 font-semibold">· {money(advance)} advance waiting to be used</span>}
+        <button onClick={onSettle} className="ml-auto inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-green-600 hover:bg-green-700 text-white text-[11px] font-bold">
+          <HandCoins size={12} /> Settle
+        </button>
+      </div>
+    </div>
+  );
+};
+
 const CustomerCard = ({ customer, onEdit, onDelete, onHistory, onRefresh, searchTerm }) => {
   const navigate = useNavigate();
   const [showAll, setShowAll] = useState(false);
   const [showAddVehicle, setShowAddVehicle] = useState(false);
   const [editVehicle, setEditVehicle] = useState(null);
   const [vehicleToDelete, setVehicleToDelete] = useState(null);
+  const [settling, setSettling] = useState(false);
+  const [showOwed, setShowOwed] = useState(false);
+  const openBill = (b) =>
+    navigate("/sales-history", {
+      state: {
+        search: String(b.sale_id).slice(0, 8),
+        expand: b.sale_id,
+        from: { label: "Customers", path: "/customers" },
+        crumb: `#${b.invoice.toLowerCase()}`,
+      },
+    });
 
   const handleDeleteVehicle = async () => {
     if (!vehicleToDelete) return;
@@ -453,6 +839,7 @@ const CustomerCard = ({ customer, onEdit, onDelete, onHistory, onRefresh, search
 
   return (
     <>
+      {settling && <SettleBillsModal customer={customer} onClose={() => setSettling(false)} onSaved={onRefresh} />}
       {showAddVehicle && <VehicleModal customerId={customer.id} onClose={() => setShowAddVehicle(false)} onSaved={onRefresh} />}
       {editVehicle && <VehicleModal vehicle={editVehicle} onClose={() => setEditVehicle(null)} onSaved={onRefresh} />}
       <ConfirmModal isOpen={!!vehicleToDelete} title="Remove Vehicle?" message={`Remove ${vehicleToDelete?.vehicle_number} from ${customerDisplayName(customer)}?`} onConfirm={handleDeleteVehicle} onCancel={() => setVehicleToDelete(null)} />
@@ -511,12 +898,38 @@ const CustomerCard = ({ customer, onEdit, onDelete, onHistory, onRefresh, search
           <StatCell label="Visits" value={s.visits} />
           <StatCell label="Spent" value={formatLKR(amount(s.spent))} sub={s.visits ? `avg ${formatLKR(amount(s.spent) / s.visits)}` : null} />
           <StatCell label="Last visit" value={agoText(s.last_visit)} sub={s.last_visit ? shortDate(s.last_visit) : null} />
-          <StatCell
-            label="Owes"
-            value={owed > 0 ? formatLKR(owed) : "Nothing"}
-            tone={owed > 0 ? "text-red-700" : "text-emerald-700"}
-          />
+          <div className="min-w-0 px-3 py-2.5">
+            <p className="text-[10px] font-bold uppercase tracking-wider text-gray-400">Owes</p>
+            {owed > 0 ? (
+              <button
+                onClick={() => setShowOwed((v) => !v)}
+                title="See the bills this adds up from"
+                className="flex items-center gap-0.5 max-w-full text-sm font-extrabold text-red-700 hover:text-red-800"
+              >
+                <span className="truncate">{formatLKR(owed)}</span>
+                {showOwed ? <ChevronUp size={14} className="shrink-0" /> : <ChevronDown size={14} className="shrink-0" />}
+              </button>
+            ) : (
+              <TruncatedChip text="Nothing" className="block text-sm font-extrabold text-emerald-700" />
+            )}
+            {amount(customer.advance_balance) > 0 && (
+              <TruncatedChip text={`Advance ${formatLKR(amount(customer.advance_balance))}`} className="block text-[10px] font-semibold text-emerald-700" />
+            )}
+            {owed > 0 && (
+              <button
+                onClick={() => setSettling(true)}
+                title="Record one payment across several bills, oldest first"
+                className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-green-600 hover:bg-green-700 text-white text-[10px] font-bold"
+              >
+                <HandCoins size={11} /> Settle
+              </button>
+            )}
+          </div>
         </div>
+
+        {showOwed && owed > 0 && (
+          <OwedBreakdown customer={customer} owed={owed} onOpenBill={openBill} onSettle={() => setSettling(true)} />
+        )}
 
         {/* Vehicles */}
         <div className="p-4 sm:p-5 flex-1 bg-white">

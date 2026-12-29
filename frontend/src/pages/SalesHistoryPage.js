@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { paymentMethodText } from "../components/paymentMethod";
 import PaymentMethodPicker, { emptyPayment, paymentError, paymentPayload, pickMethodByKey } from "../components/PaymentMethodPicker";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useLocation } from "react-router-dom";
 import { fetchSales, fetchParts, updateSale, cancelSale, reverseSale, markSaleAsPaid, writeOffSale, undoSaleWriteOff } from "../services/api";
 import BillingDocument from "../components/BillingDocument";
 import { getVehicleInfo, billingFileName, printWithTitle } from "../components/billingVehicle";
@@ -359,7 +359,11 @@ const SalePaymentsBox = ({ sale, compact = false, onUndoWriteOff }) => {
       how:
         p.kind === "WRITE_OFF"
           ? `Written off — ${writeOffReasonText(p.reason)}${p.note ? ` · ${p.note}` : ""}`
-          : paymentMethodText(p) || "Not recorded",
+          : p.from_advance
+          ? "From customer's advance"
+          : `${paymentMethodText(p) || "Not recorded"}${
+              p.lump_amount != null ? ` · part of a LKR ${Math.round(parseFloat(p.lump_amount)).toLocaleString()} payment` : ""
+            }`,
     })
   );
   if (!rows.length) return null;
@@ -737,12 +741,22 @@ const SalesHistoryPage = () => {
   const [sales, setSales] = useState([]);
   const [parts, setParts] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [searchTerm, setSearchTerm] = useState("");
+  const location = useLocation();
+  // Opened from a customer's owed bills: that bill, found and opened.
+  const [searchTerm, setSearchTerm] = useState(location.state?.search || "");
   // Date range (inclusive). Empty ends are open; both empty = all time.
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [paymentFilter, setPaymentFilter] = useState("ALL"); // ALL | CREDIT
-  const [expandedSaleId, setExpandedSaleId] = useState(null);
+  const [expandedSaleId, setExpandedSaleId] = useState(location.state?.expand || null);
+  // Navigated here again with a new bill to show (same page, new state).
+  const seededKeyRef = useRef(location.key);
+  useEffect(() => {
+    if (seededKeyRef.current === location.key) return;
+    seededKeyRef.current = location.key;
+    if (location.state?.search) setSearchTerm(location.state.search);
+    if (location.state?.expand) setExpandedSaleId(location.state.expand);
+  }, [location.key, location.state]);
   const PAGE_SIZE = 30;
   const [shownCount, setShownCount] = useState(PAGE_SIZE);
 

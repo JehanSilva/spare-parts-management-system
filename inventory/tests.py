@@ -5401,3 +5401,87 @@ class SaleWriteOffTest(TestCase):
         response = self.client.post(reverse('reverse_sale', args=[sale.id]))
         self.assertEqual(response.status_code, 400)
         self.assertTrue(Sale.objects.filter(pk=sale.id).exists())
+
+
+from inventory.models import SalePayment  # noqa: E402
+
+
+class SettleCustomerBillsTest(TestCase):
+    """One lump sum spread over a customer's bills, oldest first."""
+
+    def setUp(self):
+        from inventory.models import Customer
+        self.client = APIClient()
+        self.client.force_authenticate(user=User.objects.create_user(username="settle", password="pw"))
+        self.customer = Customer.objects.create(name="Shanez")
+        self.bills = []
+        # Created newest-first on purpose: order must come from the date.
+        for day, total in ((20, 15000), (10, 20000), (1, 10000)):
+            sale = Sale.objects.create(customer=self.customer, customer_name="Shanez", total_amount=total,
+                                       payment_status='CREDIT', amount_paid=0)
+            Sale.objects.filter(pk=sale.pk).update(created_at=timezone.now() - timedelta(days=40 - day))
+            self.bills.append(sale)
+        self.newest, self.middle, self.oldest = self.bills
+
+    def _settle(self, **body):
+        return self.client.post(reverse('settle_customer_bills', args=[self.customer.pk]), body, format='json')
+
+    def _reload(self):
+        for b in self.bills:
+            b.refresh_from_db()
+        self.customer.refresh_from_db()
+
+    def test_oldest_bills_settled_first_last_one_part_paid(self):
+        response = self._settle(amount=35500, payment_method="CASH")
+        self.assertEqual(response.status_code, 201, response.data)
+        self._reload()
+        self.assertEqual((self.oldest.payment_status, self.oldest.balance_due), ("PAID", 0))
+        self.assertEqual((self.middle.payment_status, self.middle.balance_due), ("PAID", 0))
+        self.assertEqual((self.newest.payment_status, self.newest.amount_paid, self.newest.balance_due), ("PARTIAL", 5500, 9500))
+        self.assertEqual(response.data["settled_count"], 2)
+        self.assertEqual(self.customer.advance_balance, 0)
+        self.assertEqual(self.newest.payments.get().payment_method, "CASH")
+
+    def test_preview_saves_nothing(self):
+        response = self._settle(amount=12000, preview=True)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([r["paying"] for r in response.data["bills"]], [10000, 2000])
+        self._reload()
+        self.assertEqual(self.oldest.payment_status, "CREDIT")
+        self.assertFalse(SalePayment.objects.exists())
+
+    def test_overpayment_kept_as_advance_and_used_later(self):
+        self._settle(amount=50000, payment_method="CASH")
+        self._reload()
+        self.assertTrue(all(b.payment_status == "PAID" for b in self.bills))
+        self.assertEqual(self.customer.advance_balance, 5000)
+        new_bill = Sale.objects.create(customer=self.customer, customer_name="Shanez", total_amount=8000,
+                                       payment_status='CREDIT', amount_paid=0)
+        response = self._settle(amount=1000, use_advance=True, payment_method="CASH")
+        self.assertEqual(response.status_code, 201, response.data)
+        new_bill.refresh_from_db()
+        self.customer.refresh_from_db()
+        self.assertEqual((new_bill.payment_status, new_bill.amount_paid), ("PARTIAL", 6000))
+        self.assertEqual(self.customer.advance_balance, 0)
+        self.assertTrue(new_bill.payments.filter(from_advance=True, amount=5000).exists())
+
+    def test_undo_reopens_bills(self):
+        lump_id = self._settle(amount=35500, payment_method="CASH").data["id"]
+        response = self.client.delete(reverse('undo_customer_payment', args=[lump_id]))
+        self.assertEqual(response.status_code, 200, response.data)
+        self._reload()
+        self.assertTrue(all(b.payment_status == "CREDIT" and b.amount_paid == 0 for b in self.bills))
+        self.assertFalse(SalePayment.objects.exists())
+
+    def test_undo_refused_when_advance_already_spent(self):
+        first = self._settle(amount=50000, payment_method="CASH").data["id"]
+        Sale.objects.create(customer=self.customer, customer_name="Shanez", total_amount=8000, payment_status='CREDIT', amount_paid=0)
+        self._settle(amount=0, use_advance=True)
+        response = self.client.delete(reverse('undo_customer_payment', args=[first]))
+        self.assertEqual(response.status_code, 400)
+
+    def test_rejects_zero_and_reads_open_bills(self):
+        self.assertEqual(self._settle(amount=0).status_code, 400)
+        data = self.client.get(reverse('settle_customer_bills', args=[self.customer.pk])).data
+        self.assertEqual(data["owed"], 45000)
+        self.assertEqual([b["owed"] for b in data["bills"]], [10000, 20000, 15000])

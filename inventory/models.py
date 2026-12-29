@@ -119,6 +119,8 @@ class Customer(models.Model):
     address = models.TextField(blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+    # Money paid beyond what they owed, kept to settle their next bills.
+    advance_balance = models.DecimalField(max_digits=12, decimal_places=2, default=0)
 
     @property
     def display_name(self):
@@ -254,6 +256,10 @@ class SalePayment(models.Model):
         ('OTHER', 'Other'),
     ]
     sale = models.ForeignKey(Sale, on_delete=models.CASCADE, related_name='payments')
+    # Part of a lump sum paid over several bills; from_advance when it was
+    # paid out of the customer's advance rather than new money.
+    customer_payment = models.ForeignKey('CustomerPayment', on_delete=models.SET_NULL, null=True, blank=True, related_name='sale_payments')
+    from_advance = models.BooleanField(default=False)
     kind = models.CharField(max_length=10, choices=KIND_CHOICES, default=KIND_PAYMENT)
     reason = models.CharField(max_length=10, choices=WRITE_OFF_REASONS, blank=True, default='')
     note = models.TextField(blank=True, default='')
@@ -270,6 +276,35 @@ class SalePayment(models.Model):
 
     def __str__(self):
         return f"{self.amount} on sale {str(self.sale_id)[:8]} ({self.payment_method or 'unrecorded'})"
+
+
+class CustomerPayment(models.Model):
+    """
+    One lump sum a customer paid towards several bills at once (Customers →
+    Settle bills). It's spread over their open credit / part-paid sales,
+    oldest first, as SalePayment rows linked back here; anything beyond what
+    they owed goes to Customer.advance_balance. With use of an existing
+    advance, advance_used is spent first.
+    """
+    # Kept (unlinked) if the customer is deleted: the bills it paid stay paid.
+    customer = models.ForeignKey(Customer, on_delete=models.SET_NULL, null=True, blank=True, related_name='lump_payments')
+    amount = models.DecimalField(max_digits=12, decimal_places=2, help_text="Money received now")
+    advance_used = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    applied = models.DecimalField(max_digits=12, decimal_places=2, default=0, help_text="Put against bills")
+    advance_added = models.DecimalField(max_digits=12, decimal_places=2, default=0, help_text="Kept as advance")
+    received_at = models.DateTimeField(default=timezone.now)
+    payment_method = models.CharField(max_length=15, choices=Sale.PAYMENT_METHOD_CHOICES, blank=True, default='')
+    payment_reference = models.CharField(max_length=100, blank=True, default='')
+    cheque_number = models.CharField(max_length=30, blank=True, default='')
+    cheque_bank = models.CharField(max_length=100, blank=True, default='')
+    cheque_date = models.DateField(null=True, blank=True)
+    note = models.TextField(blank=True, default='')
+
+    class Meta:
+        ordering = ['-received_at']
+
+    def __str__(self):
+        return f"{self.amount} from {self.customer} on {self.received_at:%Y-%m-%d}"
 
 
 class SaleItem(models.Model):

@@ -25,7 +25,8 @@ import {
   ChevronDown,
   Receipt,
 } from "lucide-react";
-import logoImg from "../assets/logo.png";
+import { BusinessLogo, BusinessMark, appName } from "./business";
+import { useSettings } from "../context/SettingsContext";
 import { logoutUser } from "../services/api";
 import { shopNowLocal } from "../services/clock";
 
@@ -64,6 +65,7 @@ const isActivePath = (pathname, path) =>
 // Terminal-style chrome: dark bar, live clock and compact icon-over-label
 // tabs. Kept at h-16 — POSPage sizes its panels with calc(100vh-64px).
 const Navbar = () => {
+  const { business } = useSettings();
   const location = useLocation();
   const [isOpen, setIsOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
@@ -122,10 +124,14 @@ const Navbar = () => {
           <div className="flex items-center gap-3 flex-1 min-w-0">
             <Link to="/" className="flex items-center gap-2.5 group">
               <span className="w-9 h-9 rounded-full bg-white flex items-center justify-center shrink-0 overflow-hidden">
-                <img src={logoImg} alt="NSS" className="w-7 h-auto" />
+                <BusinessLogo
+                  business={business}
+                  className="w-7 h-auto"
+                  fallback={<BusinessMark business={business} className="text-[10px] text-gray-900" />}
+                />
               </span>
               <span className="text-white font-bold tracking-wide hidden sm:block group-hover:text-red-400 transition-colors">
-                NSS Auto Spares
+                {appName(business)}
               </span>
             </Link>
 

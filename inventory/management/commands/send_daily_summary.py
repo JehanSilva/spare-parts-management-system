@@ -3,7 +3,7 @@ from django.core.management.base import BaseCommand
 from django.core.mail import send_mail
 from django.utils import timezone
 from django.db.models import Sum, F
-from inventory.models import Sale, SaleItem, Part
+from inventory.models import Sale, SaleItem, Part, ShopSettings
 from inventory.views import buy_price_expr
 from django.conf import settings
 
@@ -30,7 +30,9 @@ class Command(BaseCommand):
         low_stock = Part.objects.filter(stock_qty=1)
 
         # 4. Format Message
-        subject = f"NSS Auto Spares - Daily Summary ({now.strftime('%Y-%m-%d')})"
+        shop = ShopSettings.load()
+        shop_name = shop.app_name or shop.business_name or "Shop"
+        subject = f"{shop_name} - Daily Summary ({now.strftime('%Y-%m-%d')})"
         
         message = f"Daily End of Day Report - {now.strftime('%b %d, %Y')}\n"
         message += "=" * 40 + "\n\n"
@@ -57,8 +59,11 @@ class Command(BaseCommand):
         message += "\n" + "=" * 40 + "\n"
         message += "To view full details, log in to the dashboard."
 
-        admin_emails = getattr(settings, 'ADMIN_EMAILS', ['jehan@nssauto.lk', 'sudharshan@nssauto.lk'])
-        from_email = getattr(settings, 'DEFAULT_FROM_EMAIL', 'info@nssauto.lk')
+        admin_emails = getattr(settings, 'ADMIN_EMAILS', [])
+        from_email = getattr(settings, 'DEFAULT_FROM_EMAIL', None)
+        if not admin_emails:
+            self.stdout.write(self.style.WARNING("ADMIN_EMAILS is not set; no daily summary sent."))
+            return
 
         self.stdout.write(f"Preparing to send email to {', '.join(admin_emails)}...")
         

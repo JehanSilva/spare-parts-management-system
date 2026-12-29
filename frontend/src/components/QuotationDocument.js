@@ -1,10 +1,10 @@
 import React from "react";
-import logo from "../assets/logo.png";
+import { BusinessContactBlock, BusinessLogo } from "./business";
 import { invoiceBankRows } from "./bankDetails";
 import { useSettings } from "../context/SettingsContext";
 
 /**
- * Printable A4 spare-parts quotation on the NSS Auto Engineers letterhead,
+ * Printable A4 spare-parts quotation on the business letterhead,
  * given to a customer before they buy. Shows each item with its part number,
  * brand, availability and warranty, the totals, validity, terms, and
  * optionally the bank details. Costs and margins are never printed.
@@ -31,7 +31,7 @@ export const quotationLineTotal = (item) => Math.max(num(item.unit_price) - num(
 
 const QuotationDocument = ({ quotation, invoiceAccounts }) => {
   // Signature uploaded in Options; without one the line is left blank to sign.
-  const { signatureUrl } = useSettings();
+  const { signatureUrl, business } = useSettings();
   if (!quotation) return null;
   const {
     quotation_number, date, valid_until, customer_name, customer_phone, customer_address,
@@ -53,7 +53,7 @@ const QuotationDocument = ({ quotation, invoiceAccounts }) => {
     >
       {/* Letterhead */}
       <div className="flex justify-between items-start">
-        <img src={logo} alt="NSS Auto Engineers" className="w-28 h-auto" />
+        <BusinessLogo business={business} className="w-28 h-auto max-h-24 object-contain" fallback={<div />} />
         <div className="text-right">
           <div className="text-3xl font-bold tracking-tight leading-none">QUOTATION</div>
           <div className="text-gray-500 mt-1.5">No. {quotation_number || "Draft"}</div>
@@ -62,10 +62,7 @@ const QuotationDocument = ({ quotation, invoiceAccounts }) => {
 
       <div className="flex justify-between items-start mt-4 gap-6">
         <div className="text-gray-800 leading-relaxed">
-          <div className="font-bold text-gray-900">NSS Auto Engineers</div>
-          <div>No. 272 Thudella</div>
-          <div>Ja-ela, Sri Lanka</div>
-          <div>+94 71 618 8187</div>
+          <BusinessContactBlock business={business} />
         </div>
         <table className="text-right leading-relaxed">
           <tbody>

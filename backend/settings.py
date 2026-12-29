@@ -88,7 +88,7 @@ else:
     DATABASES = {
         'default': {
             'ENGINE': 'django.db.backends.postgresql',
-            'NAME': os.environ.get('DB_NAME', 'nss-auto-db'),
+            'NAME': os.environ.get('DB_NAME', 'spares-db'),
             'USER': os.environ.get('DB_USER', 'postgres'),
             'PASSWORD': os.environ.get('DB_PASSWORD', 'root'),
             'HOST': os.environ.get('DB_HOST', 'localhost'),
@@ -108,7 +108,9 @@ AUTH_PASSWORD_VALIDATORS = [
 
 # --- INTERNATIONALIZATION ---
 LANGUAGE_CODE = 'en-us'
-TIME_ZONE = 'Asia/Colombo'
+# The business's local time zone: one deployment per business, so set
+# SHOP_TIME_ZONE in that deployment's env if it isn't in Sri Lanka.
+TIME_ZONE = os.environ.get('SHOP_TIME_ZONE', 'Asia/Colombo')
 USE_I18N = True
 USE_TZ = True
 
@@ -160,9 +162,12 @@ CLOUDINARY_STORAGE = {
 
 
 # --- TRUSTED ORIGINS (Railway/Vercel) ---
+# One deployment per business: list that business's frontend address(es) in
+# FRONTEND_ORIGINS, comma separated, e.g. "https://spares.example.lk".
 CSRF_TRUSTED_ORIGINS = [
-    'https://spare-parts-management-system.vercel.app', 
-    'https://spares.nssauto.lk',
+    origin.strip().rstrip('/')
+    for origin in os.environ.get('FRONTEND_ORIGINS', '').split(',')
+    if origin.strip()
 ]
 
 # FIX: Railway gives the domain WITHOUT https://, so we must add it manually
@@ -182,5 +187,5 @@ EMAIL_PORT = int(os.environ.get('EMAIL_PORT', 587))
 EMAIL_USE_TLS = os.environ.get('EMAIL_USE_TLS', 'True') == 'True'
 EMAIL_HOST_USER = os.environ.get('EMAIL_HOST_USER', '')
 EMAIL_HOST_PASSWORD = os.environ.get('EMAIL_HOST_PASSWORD', '')
-DEFAULT_FROM_EMAIL = os.environ.get('DEFAULT_FROM_EMAIL', 'info@nssauto.lk')
-ADMIN_EMAILS = [email.strip() for email in os.environ.get('ADMIN_EMAILS', 'jehan@nssauto.lk,sudharshan@nssauto.lk').split(',') if email.strip()]
+DEFAULT_FROM_EMAIL = os.environ.get('DEFAULT_FROM_EMAIL', EMAIL_HOST_USER or 'webmaster@localhost')
+ADMIN_EMAILS = [email.strip() for email in os.environ.get('ADMIN_EMAILS', '').split(',') if email.strip()]

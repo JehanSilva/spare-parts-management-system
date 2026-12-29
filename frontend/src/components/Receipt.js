@@ -1,10 +1,12 @@
 import React, { forwardRef } from "react";
 import { paymentMethodText } from "./paymentMethod";
-import logo from "../assets/logo.png";
+import { BusinessLogo, addressOneLine, appName } from "./business";
+import { useSettings } from "../context/SettingsContext";
 import { getVehicleInfo } from "./billingVehicle";
 import { shopNowLocal } from "../services/clock";
 
 const Receipt = forwardRef(({ sale, cartItems }, ref) => {
+  const { business } = useSettings();
   // Helper for currency
   const formatLKR = (amount) => {
     return new Intl.NumberFormat("en-LK", {
@@ -109,17 +111,13 @@ const Receipt = forwardRef(({ sale, cartItems }, ref) => {
             object-fit when rasterizing the receipt for WhatsApp/download, so a
             box that doesn't match the logo's ~2.4:1 aspect ratio comes out
             stretched even though the browser letterboxes it correctly. */}
-        <img
-          src={logo}
-          alt="Logo"
-          className="w-28 h-auto mb-2 grayscale"
-        />
+        <BusinessLogo business={business} alt="Logo" className="w-28 h-auto mb-2 grayscale" />
         <h1 className="text-xl font-bold uppercase tracking-wider">
-          NSS Auto Spares
+          {appName(business)}
         </h1>
         <div className="mt-2 flex flex-col items-center space-y-1 text-[10px]">
-          <span>No. 272 Thudella, Ja-ela</span>
-          <span>+94 71 618 8187</span>
+          {addressOneLine(business) && <span>{addressOneLine(business)}</span>}
+          {business.phone && <span>{business.phone}</span>}
         </div>
       </div>
 

@@ -1,5 +1,6 @@
 import React, { forwardRef } from "react";
-import logo from "../assets/logo.png";
+import { BusinessContactBlock, BusinessLogo } from "./business";
+import { useSettings } from "../context/SettingsContext";
 
 const formatDate = (value) =>
   value
@@ -7,12 +8,13 @@ const formatDate = (value) =>
     : "";
 
 /**
- * Printable A4 purchase order on the NSS Auto Engineers letterhead, sent to a
+ * Printable A4 purchase order on the business letterhead, sent to a
  * supplier. Lists what's being ordered — name, part number, brand, quantity.
  * Costs are deliberately left off: the supplier quotes those, and our expected
  * prices stay internal. Same header layout as the A4 Invoice.
  */
 const PurchaseOrderDocument = forwardRef(({ purchaseOrder }, ref) => {
+  const { business } = useSettings();
   if (!purchaseOrder) return null;
   const { po_number, supplier_name, created_at, ordered_at, notes, items = [] } = purchaseOrder;
 
@@ -29,7 +31,7 @@ const PurchaseOrderDocument = forwardRef(({ purchaseOrder }, ref) => {
     >
       {/* ── HEADER ──────────────────────────────────────────────────────── */}
       <div className="flex justify-between items-start">
-        <img src={logo} alt="NSS Auto Engineers" className="w-28 h-auto" />
+        <BusinessLogo business={business} className="w-28 h-auto max-h-24 object-contain" fallback={<div />} />
         <div className="text-right">
           <div className="text-3xl font-bold tracking-tight leading-none">PURCHASE ORDER</div>
           <div className="text-gray-500 mt-1.5">PO# {po_number}</div>
@@ -38,10 +40,7 @@ const PurchaseOrderDocument = forwardRef(({ purchaseOrder }, ref) => {
 
       <div className="flex justify-between items-start mt-4 gap-6">
         <div className="text-gray-800 leading-relaxed">
-          <div className="font-bold text-gray-900">NSS Auto Engineers</div>
-          <div>No. 272 Thudella</div>
-          <div>Ja-ela, Sri Lanka</div>
-          <div>+94 71 618 8187</div>
+          <BusinessContactBlock business={business} />
         </div>
         <div className="text-right leading-relaxed">
           <div>

@@ -40,6 +40,8 @@ import {
 import { shopToday } from "../services/clock";
 import { DailyReportDocument, MonthlyReportDocument } from "../components/ReportDocument";
 import { printWithTitle } from "../components/billingVehicle";
+import { appName, shortName } from "../components/business";
+import { useSettings } from "../context/SettingsContext";
 
 // YYYY-MM-DD in the browser's local time. toISOString() is UTC, which in
 // Sri Lanka (UTC+5:30) still says "yesterday" until 5:30 AM.
@@ -177,6 +179,7 @@ const Comparison = ({ report }) => {
 };
 
 const DailyContent = ({ r, displayDateStr, onRefresh }) => {
+  const { business } = useSettings();
   const profit = num(r.today_profit);
   const hasSales = r.sales && r.sales.length > 0;
   const hasChart = r.chart_data && r.chart_data.some((d) => d.revenue > 0);
@@ -185,7 +188,7 @@ const DailyContent = ({ r, displayDateStr, onRefresh }) => {
       {/* Report header */}
       <div className="mb-10 print:mb-6 text-center border-b-[3px] border-red-600 pb-6 print:pb-4">
         <h1 className="text-3xl sm:text-4xl font-extrabold text-gray-900 mb-2 uppercase tracking-wider">
-          NSS Auto Spares
+          {appName(business)}
         </h1>
         <h2 className="text-xl sm:text-2xl font-bold text-gray-600">Daily Operating Report</h2>
         <p className="text-gray-500 mt-2 font-medium">{displayDateStr}</p>
@@ -763,6 +766,7 @@ const ChequeSection = ({ r }) => {
 };
 
 const MonthlyContent = ({ r, monthStr, today, onRefresh, onOpenDay }) => {
+  const { business } = useSettings();
   const profit = num(r.today_profit);
   const chartData = (r.daily || []).map((d) => ({
     day: Number(d.date.slice(8)),
@@ -778,7 +782,7 @@ const MonthlyContent = ({ r, monthStr, today, onRefresh, onOpenDay }) => {
     <div className="print-report-container bg-white rounded-3xl md:shadow-lg border border-gray-100 print:border-none print:shadow-none p-6 md:p-10 w-full">
       {/* Report header */}
       <div className="mb-10 print:mb-6 text-center border-b-[3px] border-red-600 pb-6 print:pb-4">
-        <h1 className="text-3xl sm:text-4xl font-extrabold text-gray-900 mb-2 uppercase tracking-wider">NSS Auto Spares</h1>
+        <h1 className="text-3xl sm:text-4xl font-extrabold text-gray-900 mb-2 uppercase tracking-wider">{appName(business)}</h1>
         <h2 className="text-xl sm:text-2xl font-bold text-gray-600">Monthly Operating Report</h2>
         <p className="text-gray-500 mt-2 font-medium">{monthLabel(monthStr)}</p>
         {r.is_current_month && (
@@ -1083,6 +1087,7 @@ const isISODate = (v) => /^\d{4}-\d{2}-\d{2}$/.test(v || "");
 const isISOMonth = (v) => /^\d{4}-(0[1-9]|1[0-2])$/.test(v || "");
 
 const DailyReportPage = () => {
+  const { business } = useSettings();
   const today = shopToday();
   const thisMonth = today.slice(0, 7);
 
@@ -1204,8 +1209,8 @@ const DailyReportPage = () => {
               onClick={() =>
                 printWithTitle(
                   view === "monthly"
-                    ? `NSS Monthly Report - ${monthLabel(selectedMonth)}`
-                    : `NSS Daily Report - ${selectedDate}`
+                    ? `${shortName(business)} Monthly Report - ${monthLabel(selectedMonth)}`
+                    : `${shortName(business)} Daily Report - ${selectedDate}`
                 )
               }
               disabled={loading || !!error || !r}

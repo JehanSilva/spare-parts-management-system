@@ -434,7 +434,7 @@ def estimate_total(sections):
 
 class Estimate(models.Model):
     """
-    A saved insurance-claim repair estimate, printed on the NSS Auto Engineers
+    A saved insurance-claim repair estimate, printed on the business's
     letterhead. Line items live in a JSON `sections` dict keyed by
     ESTIMATE_SECTION_KEYS, the same shape the estimate builder edits — the
     sections are fixed and nothing reports on individual lines, so there is no
@@ -1068,11 +1068,11 @@ class ChequeAllocation(models.Model):
 
 # --- VEHICLE INSPECTION (pre-purchase / warranty inspection sheet) ---
 
-# The digital sheet continues the shop's paper book rather than restarting at 1,
+# The digital sheet can continue a shop's paper book rather than restarting at 1,
 # so the first record issued here can't collide with a number already handed to
-# a customer. Change this only before the first inspection is saved — afterwards
-# the series is derived from the records themselves and a change leaves a gap.
-INSPECTION_NUMBER_START = 3794
+# a customer. That starting point is per business: ShopSettings.inspection_number_start
+# (Options -> Business Profile). After the first inspection is saved the series
+# is derived from the records themselves.
 
 
 def inspection_overall_rating(ratings, excluded_sections=None):
@@ -1312,6 +1312,25 @@ class ShopSettings(models.Model):
     # Switched off, documents print a blank line instead — the image stays
     # uploaded so it can be switched back on without uploading it again.
     signature_enabled = models.BooleanField(default=True)
+
+    # --- Business profile: who this deployment belongs to. Printed on every
+    # letterhead and shown in the app; nothing business-specific lives in code.
+    business_name = models.CharField(max_length=120, blank=True, help_text="Legal/trading name on documents, e.g. 'Perera Auto Engineers'")
+    short_name = models.CharField(max_length=20, blank=True, help_text="Short mark under the logo, e.g. 'PAE'")
+    app_name = models.CharField(max_length=120, blank=True, help_text="Name of the app/shop shown in the navbar, login and receipts")
+    tagline = models.TextField(blank=True, help_text="Services line under the name on estimates and inspections")
+    address_line1 = models.CharField(max_length=200, blank=True)
+    address_line2 = models.CharField(max_length=200, blank=True)
+    city = models.CharField(max_length=100, blank=True, help_text="Town and country, e.g. 'Colombo, Sri Lanka'")
+    phone = models.CharField(max_length=60, blank=True)
+    email = models.CharField(max_length=120, blank=True)
+    website = models.CharField(max_length=120, blank=True)
+    registration_no = models.CharField(max_length=60, blank=True, help_text="Business registration / VAT number, optional")
+    logo = models.ImageField(upload_to='branding/', blank=True, null=True)
+    invoice_terms = models.TextField(blank=True, help_text="Fine print on invoices, one term per line")
+    thank_you_note = models.CharField(max_length=255, blank=True, help_text="Closing line on receipts and service records")
+    inspection_number_start = models.PositiveIntegerField(default=0, help_text="Last number used in a paper inspection book; the first digital sheet is this + 1")
+
     updated_at = models.DateTimeField(auto_now=True)
 
     @classmethod

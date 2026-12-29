@@ -2,7 +2,8 @@ import React, { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { loginUser } from "../services/api";
 import { Loader2, Eye, EyeOff, ArrowRight, Github } from "lucide-react";
-import logo from "../assets/logo.png";
+import { BusinessLogo, BusinessMark, appName, businessName } from "../components/business";
+import { useSettings } from "../context/SettingsContext";
 import { shopNowLocal } from "../services/clock";
 
 // The faint technical grid behind everything, plus the reference's full-height
@@ -52,6 +53,9 @@ const MODULES = [
 ];
 
 const LoginPage = () => {
+  const { business } = useSettings();
+  // The headline sets the business name one word per line.
+  const headlineWords = businessName(business).split(/\s+/).filter(Boolean);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -226,18 +230,19 @@ const LoginPage = () => {
           {/* Headline */}
           <div className="flex flex-1 flex-col justify-center p-6 sm:p-10 lg:px-12 lg:py-8 xl:px-14">
             <div className="animate-login-rise">
-              <SectionLabel>NSS Auto Spares Management System</SectionLabel>
+              <SectionLabel>{appName(business)} Management System</SectionLabel>
             </div>
 
             <h1
               className="animate-login-rise mt-6 font-display font-black leading-[0.82] tracking-[-0.045em] text-white"
               style={{ fontSize: "clamp(2.5rem, min(8.5vw, 15vh), 7.5rem)", animationDelay: "120ms" }}
             >
-              NSS
-              <br />
-              Auto
-              <br />
-              Engineers
+              {headlineWords.map((word, i) => (
+                <React.Fragment key={i}>
+                  {i > 0 && <br />}
+                  {word}
+                </React.Fragment>
+              ))}
               <span className="text-red-600">.</span>
             </h1>
 
@@ -277,13 +282,18 @@ const LoginPage = () => {
             {/* The logo mark is red on transparent with baked-in whitespace, so
                 it sits on a white chip and is sized width-only (see Invoice.js). */}
             <span className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full bg-white">
-              <img src={logo} alt="" className="w-6 h-auto" />
+              <BusinessLogo
+                business={business}
+                alt=""
+                className="w-6 h-auto"
+                fallback={<BusinessMark business={business} className="text-[9px] text-gray-900" />}
+              />
             </span>
-            <span className="text-[13px] font-bold text-white">NSS Auto Spares</span>
+            <span className="text-[13px] font-bold text-white">{appName(business)}</span>
           </div>
 
           <p className="text-[11px] text-slate-600">
-            © {shopNowLocal().getFullYear()} NSS Auto Engineers
+            © {shopNowLocal().getFullYear()} {businessName(business)}
           </p>
 
           {/* Renders as a link once GITHUB_URL is filled in above, and as plain

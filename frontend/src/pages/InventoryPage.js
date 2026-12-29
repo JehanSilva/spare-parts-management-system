@@ -49,13 +49,15 @@ import TruncatedChip from "../components/TruncatedChip";
 import NoImagePreview from "../components/NoImagePreview";
 import bulkUploadTemplate from "../assets/template/bulk upload template.xlsx";
 import { shopNowLocal, shopToday } from "../services/clock";
+import { appName } from "../components/business";
+import { useSettings } from "../context/SettingsContext";
 
 // The report window's <title> is the suggested PDF file name, e.g.
 // "SSA Parts - Reorder List 2026-12-29".
 const escapeTitle = (t) => String(t).replace(/[&<>]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[ch]);
 
 // --- SIMPLE REORDER LIST PDF (for out-of-stock — send to suppliers) ---
-const generateReorderListPDF = (parts, supplierName) => {
+const generateReorderListPDF = (parts, supplierName, business) => {
   const dateStr = shopNowLocal().toLocaleDateString("en-US", { weekday: "long", year: "numeric", month: "long", day: "numeric" });
 
   const htmlContent = `
@@ -99,7 +101,7 @@ const generateReorderListPDF = (parts, supplierName) => {
     </head>
     <body>
       <div class="header">
-        <h1>NSS Auto Spares</h1>
+        <h1>${escapeTitle(appName(business))}</h1>
         <h2>Items to Reorder</h2>
         <p>${dateStr}</p>
       </div>
@@ -134,7 +136,7 @@ const generateReorderListPDF = (parts, supplierName) => {
       </table>
 
       <div class="footer">
-        Generated on ${shopNowLocal().toLocaleString()} &bull; NSS Auto Spares
+        Generated on ${shopNowLocal().toLocaleString()} &bull; ${escapeTitle(appName(business))}
       </div>
     </body>
     </html>
@@ -148,7 +150,7 @@ const generateReorderListPDF = (parts, supplierName) => {
 
 // --- DETAILED STOCK REPORT PDF (for low stock — internal use) ---
 // eslint-disable-next-line no-unused-vars
-const generateStockReportPDF = (parts, supplierName) => {
+const generateStockReportPDF = (parts, supplierName, business) => {
   const dateStr = shopNowLocal().toLocaleDateString("en-US", { weekday: "long", year: "numeric", month: "long", day: "numeric" });
   const formatLKR = (amount) => `LKR ${parseFloat(amount || 0).toLocaleString("en-LK", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
@@ -201,7 +203,7 @@ const generateStockReportPDF = (parts, supplierName) => {
     </head>
     <body>
       <div class="header">
-        <h1>NSS Auto Spares</h1>
+        <h1>${escapeTitle(appName(business))}</h1>
         <h2>Low Stock Items Report</h2>
         <p>${dateStr}${supplierName ? ` &bull; Supplier: ${supplierName}` : ' &bull; All Suppliers'}</p>
       </div>
@@ -265,7 +267,7 @@ const generateStockReportPDF = (parts, supplierName) => {
       </table>
 
       <div class="footer">
-        Generated on ${shopNowLocal().toLocaleString()} &bull; NSS Auto Spares Management System
+        Generated on ${shopNowLocal().toLocaleString()} &bull; ${escapeTitle(appName(business))}
       </div>
     </body>
     </html>
@@ -1173,6 +1175,7 @@ const NewPartInvoiceModal = ({ prompt, onSkip, onSaved }) => {
 };
 
 const InventoryPage = () => {
+  const { business } = useSettings();
   // ── Cache ────────────────────────────────────────────────────────────────
   const { allParts, partsLoading: loading, invalidateParts, withCompatibleParts } = useParts();
 
@@ -1375,7 +1378,7 @@ const InventoryPage = () => {
       ? suppliers.find(s => String(s.id) === String(selectedSupplier))?.name || ""
       : "";
     // Simple reorder list — just part name & part number
-    generateReorderListPDF(parts, supplierName);
+    generateReorderListPDF(parts, supplierName, business);
   };
 
   const handleEdit = (part) => {
@@ -1717,7 +1720,7 @@ const InventoryPage = () => {
           </button>
           <a
             href={bulkUploadTemplate}
-            download="NSS Parts Bulk Upload Template.xlsx"
+            download="Parts Bulk Upload Template.xlsx"
             title="Download Template"
             aria-label="Download Template"
             className="p-2 rounded-lg shadow transition flex items-center justify-center text-white bg-gray-600 hover:bg-gray-700 shrink-0"

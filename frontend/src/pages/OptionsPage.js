@@ -9,7 +9,11 @@ import {
   uploadSignature,
   deleteSignature,
   setSignatureEnabled,
+  updateBusinessProfile,
+  uploadBusinessLogo,
+  deleteBusinessLogo,
 } from "../services/api";
+import { BusinessContactBlock, BusinessLogo, EMPTY_BUSINESS } from "../components/business";
 import { apiErrorMessage } from "../components/apiErrorMessage";
 import ConfirmModal from "../components/ConfirmModal";
 import {
@@ -26,6 +30,9 @@ import {
   Info,
   Upload,
   PenLine,
+  Building2,
+  Image as ImageIcon,
+  Save,
 } from "lucide-react";
 
 // --- One selectable choice within a setting ---
@@ -99,7 +106,7 @@ const AccountForm = ({ initial, busy, submitLabel, onSubmit, onCancel }) => {
           <input className={fieldCls} value={form.name} onChange={set("name")} placeholder="e.g. Commercial Bank" />
         </div>
         {field("bank_code", "Bank code", "e.g. 7056")}
-        {field("branch", "Branch", "e.g. Ja-Ela")}
+        {field("branch", "Branch", "e.g. Colombo")}
         {field("branch_code", "Branch code", "e.g. 123")}
         {field("account_name", "Account name", "Name the account is held under")}
         {field("account_number", "Account number", "")}
@@ -419,6 +426,218 @@ const AuthorisedSignature = () => {
   );
 };
 
+// --- Business profile: who this deployment belongs to (name, address, logo,
+// invoice fine print). Every letterhead, receipt and message reads it, so the
+// same code serves any business. Saved on the server for everyone. ---
+const PROFILE_FIELDS = [
+  { key: "business_name", label: "Business name", placeholder: "e.g. Perera Auto Engineers", hint: "As printed on invoices, quotations and estimates." },
+  { key: "app_name", label: "App / shop name", placeholder: "e.g. Perera Auto Spares", hint: "Shown in the menu bar, login screen and on receipts." },
+  { key: "short_name", label: "Short name", placeholder: "e.g. PAE", hint: "Initials under the logo and in report file names." },
+  { key: "phone", label: "Phone", placeholder: "e.g. +94 71 234 5678" },
+  { key: "address_line1", label: "Address line 1", placeholder: "e.g. No. 12, Main Street" },
+  { key: "address_line2", label: "Address line 2", placeholder: "e.g. Kollupitiya" },
+  { key: "city", label: "Town, country", placeholder: "e.g. Colombo, Sri Lanka" },
+  { key: "email", label: "Email", placeholder: "e.g. info@example.lk" },
+  { key: "website", label: "Website", placeholder: "e.g. www.example.lk" },
+  { key: "registration_no", label: "Registration / VAT no.", placeholder: "Optional", hint: "Printed under the address when set." },
+];
+
+const pickProfile = (b) =>
+  Object.fromEntries(
+    [...PROFILE_FIELDS.map((f) => f.key), "tagline", "invoice_terms", "thank_you_note", "inspection_number_start"].map((k) => [
+      k,
+      b?.[k] ?? (k === "inspection_number_start" ? 0 : ""),
+    ])
+  );
+
+const BusinessProfile = () => {
+  const { business, setBusiness } = useSettings();
+  const [form, setForm] = useState(() => pickProfile(business));
+  const [dirty, setDirty] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [logoBusy, setLogoBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [saved, setSaved] = useState(false);
+  const [confirmRemove, setConfirmRemove] = useState(false);
+  const inputRef = React.useRef(null);
+
+  // Follow the server copy until the user starts typing.
+  useEffect(() => {
+    if (!dirty) setForm(pickProfile(business));
+  }, [business, dirty]);
+
+  const set = (key) => (e) => {
+    setForm((f) => ({ ...f, [key]: e.target.value }));
+    setDirty(true);
+    setSaved(false);
+  };
+
+  const onSave = async (e) => {
+    e.preventDefault();
+    if (!form.business_name.trim()) return setError("Enter the business name.");
+    setError("");
+    setBusy(true);
+    try {
+      setBusiness(await updateBusinessProfile({ ...form, inspection_number_start: Number(form.inspection_number_start) || 0 }));
+      setDirty(false);
+      setSaved(true);
+    } catch (err) {
+      setError(apiErrorMessage(err, "Could not save the business profile."));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onPickLogo = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (!/^image\/(png|jpeg|webp)$/.test(file.type)) return setError("Choose a PNG, JPG or WEBP image.");
+    if (file.size > 5 * 1024 * 1024) return setError("The image is too large (5 MB max).");
+    setError("");
+    setLogoBusy(true);
+    try {
+      setBusiness(await uploadBusinessLogo(file));
+    } catch (err) {
+      setError(apiErrorMessage(err, "Could not upload the logo."));
+    } finally {
+      setLogoBusy(false);
+    }
+  };
+
+  const onRemoveLogo = async () => {
+    setConfirmRemove(false);
+    setLogoBusy(true);
+    try {
+      setBusiness(await deleteBusinessLogo());
+    } catch (err) {
+      setError(apiErrorMessage(err, "Could not remove the logo."));
+    } finally {
+      setLogoBusy(false);
+    }
+  };
+
+  // The preview shows what's typed, with the saved logo.
+  const preview = { ...EMPTY_BUSINESS, ...business, ...form };
+
+  return (
+    <form onSubmit={onSave} className="space-y-6">
+      <ConfirmModal
+        isOpen={confirmRemove}
+        title="Remove the logo?"
+        message="Documents will print the business name without a logo until a new one is uploaded."
+        onConfirm={onRemoveLogo}
+        onCancel={() => setConfirmRemove(false)}
+      />
+
+      {/* Logo */}
+      <div className="flex flex-col sm:flex-row sm:items-center gap-5">
+        <div className="w-full sm:w-72 h-32 shrink-0 rounded-xl border-2 border-dashed border-gray-200 bg-white flex items-center justify-center p-3">
+          {logoBusy ? (
+            <Loader2 size={22} className="animate-spin text-gray-400" />
+          ) : business.logo_url ? (
+            <img src={business.logo_url} alt="Business logo" className="max-h-full max-w-full object-contain" />
+          ) : (
+            <div className="text-center text-gray-400">
+              <ImageIcon size={22} className="mx-auto mb-1" />
+              <p className="text-xs font-semibold">No logo uploaded</p>
+            </div>
+          )}
+        </div>
+        <div className="flex-1 min-w-0 space-y-2">
+          <p className="text-sm text-gray-600">
+            Printed on every invoice, receipt, quotation, estimate and report, and shown in the menu bar and browser tab.
+            A wide PNG with a transparent background prints best.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <input ref={inputRef} type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={onPickLogo} />
+            <button
+              type="button"
+              disabled={logoBusy}
+              onClick={() => inputRef.current?.click()}
+              className="flex items-center gap-2 px-4 py-2 rounded-xl bg-gray-900 text-white text-sm font-bold hover:bg-gray-800 disabled:opacity-60"
+            >
+              <Upload size={15} /> {business.logo_url ? "Replace logo" : "Upload logo"}
+            </button>
+            {business.logo_url && (
+              <button
+                type="button"
+                disabled={logoBusy}
+                onClick={() => setConfirmRemove(true)}
+                className="flex items-center gap-2 px-4 py-2 rounded-xl border border-gray-200 text-sm font-bold text-gray-600 hover:bg-red-50 hover:text-red-700 hover:border-red-200 disabled:opacity-60"
+              >
+                <Trash2 size={15} /> Remove
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Details */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        {PROFILE_FIELDS.map((f) => (
+          <div key={f.key}>
+            <label className={fieldLabel} htmlFor={`bp-${f.key}`}>{f.label}</label>
+            <input id={`bp-${f.key}`} className={fieldCls} value={form[f.key]} onChange={set(f.key)} placeholder={f.placeholder} />
+            {f.hint && <p className="text-[11px] text-gray-400 mt-1">{f.hint}</p>}
+          </div>
+        ))}
+      </div>
+
+      <div>
+        <label className={fieldLabel} htmlFor="bp-tagline">Services line</label>
+        <textarea id="bp-tagline" rows={2} className={fieldCls} value={form.tagline} onChange={set("tagline")} placeholder="e.g. Engine repairs, servicing and sales of all kinds of motor spare parts" />
+        <p className="text-[11px] text-gray-400 mt-1">Printed under the name on estimates and inspection reports.</p>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div>
+          <label className={fieldLabel} htmlFor="bp-terms">Invoice terms</label>
+          <textarea id="bp-terms" rows={5} className={fieldCls} value={form.invoice_terms} onChange={set("invoice_terms")} placeholder={"One per line, e.g.\nThanks for your business.\nNo refunds on electrical parts."} />
+          <p className="text-[11px] text-gray-400 mt-1">The fine print at the foot of every invoice, one term per line.</p>
+        </div>
+        <div className="space-y-4">
+          <div>
+            <label className={fieldLabel} htmlFor="bp-thanks">Thank-you line</label>
+            <input id="bp-thanks" className={fieldCls} value={form.thank_you_note} onChange={set("thank_you_note")} placeholder="e.g. Thank you for servicing your vehicle with us." />
+            <p className="text-[11px] text-gray-400 mt-1">Closes the vehicle service record.</p>
+          </div>
+          <div>
+            <label className={fieldLabel} htmlFor="bp-insp">Inspection numbers continue from</label>
+            <input id="bp-insp" type="number" min="0" step="1" className={fieldCls} value={form.inspection_number_start} onChange={set("inspection_number_start")} />
+            <p className="text-[11px] text-gray-400 mt-1">The last number in a paper inspection book, if you had one. Leave 0 to start at 00001.</p>
+          </div>
+        </div>
+      </div>
+
+      {/* Live preview of the A4 letterhead block */}
+      <div>
+        <p className={fieldLabel}>Letterhead preview</p>
+        <div className="rounded-xl border border-gray-200 bg-white p-5 flex items-start gap-5 text-[12px] text-gray-800 leading-relaxed">
+          <BusinessLogo business={preview} className="w-28 h-auto max-h-24 object-contain" />
+          <BusinessContactBlock business={preview} />
+        </div>
+      </div>
+
+      <div className="flex items-center gap-3">
+        <button
+          type="submit"
+          disabled={busy || !dirty}
+          className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-red-700 text-white text-sm font-bold hover:bg-red-800 disabled:opacity-50"
+        >
+          {busy ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />} Save business profile
+        </button>
+        {saved && !dirty && (
+          <span className="flex items-center gap-1 text-sm font-semibold text-emerald-700">
+            <Check size={15} /> Saved
+          </span>
+        )}
+        {error && <span className="text-sm font-semibold text-red-600">{error}</span>}
+      </div>
+    </form>
+  );
+};
+
 const OptionsPage = () => {
   const { billingMethod, setBillingMethod } = useSettings();
 
@@ -442,6 +661,18 @@ const OptionsPage = () => {
             <p className="text-gray-500 mt-0.5">Configure how the system behaves.</p>
           </div>
         </div>
+
+        {/* --- Business profile --- */}
+        <SettingGroup
+          title={
+            <span className="flex items-center gap-2">
+              <Building2 size={18} className="text-gray-500" /> Business Profile
+            </span>
+          }
+          desc="Your business's name, address, phone and logo, printed on every document and shown throughout the system. Saved for everyone using the system."
+        >
+          <BusinessProfile />
+        </SettingGroup>
 
         {/* --- Billing --- */}
         <SettingGroup

@@ -304,6 +304,19 @@
     padding-bottom: 0 !important;
   }
 
+  /* Monthly attendance sheet (EmployeePage → Calendar → Download sheet):
+     a month of day columns only fits across a landscape page. Printed on its
+     own from an iframe (react-to-print), so a named page is safe here — there
+     is no app shell around it to spill a blank sheet. */
+  @page attendance-sheet {
+    size: A4 landscape;
+    margin: 8mm;
+  }
+
+  .attendance-doc {
+    page: attendance-sheet;
+  }
+
   /* Hide mobile labels in print */
   .mobile-label {
     display: none !important;

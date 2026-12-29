@@ -253,6 +253,8 @@ export const fetchEmployeeAttendance = async (empId, month, year) =>
 // --- ATTENDANCE SERVICES ---
 export const fetchAttendanceSheet = async (date) => (await API.get("/attendance/", { params: { date } })).data;
 export const markAttendanceSheet = async (data) => (await API.post("/attendance/mark/", data)).data;
+// Many marks across dates and employees in one go: [{ employee, date, status, ... }].
+export const markAttendanceMany = async (marks) => (await API.post("/attendance/mark-many/", { marks })).data;
 // Leave asked for in advance, over a date range: { employee, start_date,
 // end_date, status, leave_reason, is_paid, notes } -> { saved, skipped }.
 export const bookLeave = async (data) => (await API.post("/attendance/leave/", data)).data;
@@ -356,6 +358,19 @@ export const uploadSignature = async (file) => {
 export const deleteSignature = async () => (await API.delete("/settings/signature/")).data;
 export const setSignatureEnabled = async (enabled) =>
   (await API.patch("/settings/signature/", { enabled })).data;
+
+// --- SHOP SETTINGS: business profile (name, address, logo...) ---
+// Read with plain axios and no token: the login page needs it before sign-in,
+// and a stale token must not 401 (and force a logout) on this public endpoint.
+export const fetchBusinessProfile = async () =>
+  (await axios.get(`${API_URL}/settings/business/`, { timeout: 8000 })).data;
+export const updateBusinessProfile = async (data) => (await API.patch("/settings/business/", data)).data;
+export const uploadBusinessLogo = async (file) => {
+  const form = new FormData();
+  form.append("logo", file);
+  return (await API.post("/settings/business/logo/", form)).data;
+};
+export const deleteBusinessLogo = async () => (await API.delete("/settings/business/logo/")).data;
 
 // --- VEHICLE INSPECTION SERVICES (inspection sheet and its printed report) ---
 // The create/update calls take a FormData built by the caller and set no

@@ -13,7 +13,7 @@ from django.db.models.functions import TruncDate, Coalesce, Replace, Upper
 from rest_framework import status
 from django.db.models import Sum, F, Value, DecimalField, Count, Min, Max, Prefetch
 from django.core.files.base import ContentFile
-from .models import InterchangeGroup, Part, Supplier, Sale, SaleItem, SalePayment, CustomerPayment, ActiveCart, Employee, Attendance, Payroll, Holiday, RestockRecord, Customer, CustomerVehicle, Estimate, RepairService, VehicleInspection, INSPECTION_NUMBER_START, Quotation, QuotationItem, PurchaseOrder, PurchaseOrderItem, SupplierInvoice, SupplierCheque, ChequeAllocation, ChequeBank, ChequeBook, ShopSettings
+from .models import InterchangeGroup, Part, Supplier, Sale, SaleItem, SalePayment, CustomerPayment, ActiveCart, Employee, Attendance, Payroll, Holiday, RestockRecord, Customer, CustomerVehicle, Estimate, RepairService, VehicleInspection, Quotation, QuotationItem, PurchaseOrder, PurchaseOrderItem, SupplierInvoice, SupplierCheque, ChequeAllocation, ChequeBank, ChequeBook, ShopSettings
 from .serializers import CustomerPaymentSerializer, PartSerializer, SupplierSerializer, SaleSerializer, PartMinimalSerializer, ActiveCartSerializer, EmployeeSerializer, AttendanceSerializer, PayrollSerializer, HolidaySerializer, RestockEntrySerializer, RestockRecordSerializer, CustomerSerializer, CustomerVehicleSerializer, EstimateSerializer, RepairServiceSerializer, VehicleInspectionSerializer, QuotationSerializer, build_vehicle_registry_context, PurchaseOrderSerializer, SupplierInvoiceSerializer, SupplierChequeSerializer, ChequeBankSerializer, ChequeBookSerializer, invoice_payment_info
 from decimal import Decimal, InvalidOperation
 from .models import Vehicle, normalize_repair_description
@@ -3755,6 +3755,41 @@ def get_attendance_sheet(request):
     })
 
 
+def _attendance_defaults(item, before, in_future, now):
+    """
+    The fields one attendance mark saves, from a request item { status,
+    leave_reason, informed, is_paid, notes }. `before` is the mark already on
+    that day (or None). Returns (defaults, error_message).
+
+    Leave marked before the day is "booked earlier"; it stays booked while
+    it's edited later, and stops being leave if marked present.
+    """
+    status_val = item.get('status', 'PRESENT')
+    if status_val not in _ATTENDANCE_STATUSES:
+        return None, f"Unknown status '{status_val}'."
+    if status_val == 'PRESENT':
+        defaults = {'status': 'PRESENT', 'leave_reason': '', 'informed': None, 'is_paid': False}
+    else:
+        reason = item.get('leave_reason') or ''
+        if reason and reason not in _LEAVE_REASONS:
+            return None, f"Unknown leave reason '{reason}'."
+        informed = item.get('informed')
+        defaults = {
+            'status': status_val,
+            'leave_reason': reason,
+            'informed': None if informed is None else bool(informed),
+            'is_paid': bool(item.get('is_paid', False)),
+        }
+    defaults['notes'] = item.get('notes', '') or ''
+    if status_val == 'PRESENT':
+        defaults['booked_at'] = None
+    elif before is not None and before.booked_at:
+        defaults['booked_at'] = before.booked_at
+    else:
+        defaults['booked_at'] = now if in_future else None
+    return defaults, None
+
+
 @api_view(['POST'])
 @transaction.atomic
 def mark_attendance_sheet(request):
@@ -3769,7 +3804,6 @@ def mark_attendance_sheet(request):
 
     saved = []
     now = timezone.now()
-    in_future = target_date > timezone.localdate()
     existing = {a.employee_id: a for a in Attendance.objects.filter(date=target_date)}
     for item in request.data.get('attendances', []):
         emp_id = item.get('employee')
@@ -3779,40 +3813,71 @@ def mark_attendance_sheet(request):
             Attendance.objects.filter(employee_id=emp_id, date=target_date).delete()
             continue
 
-        status_val = item.get('status', 'PRESENT')
-        if status_val not in _ATTENDANCE_STATUSES:
-            return Response({"error": f"Unknown status '{status_val}'."}, status=status.HTTP_400_BAD_REQUEST)
-
-        if status_val == 'PRESENT':
-            defaults = {'status': 'PRESENT', 'leave_reason': '', 'informed': None, 'is_paid': False}
-        else:
-            reason = item.get('leave_reason') or ''
-            if reason and reason not in _LEAVE_REASONS:
-                return Response({"error": f"Unknown leave reason '{reason}'."}, status=status.HTTP_400_BAD_REQUEST)
-            informed = item.get('informed')
-            defaults = {
-                'status': status_val,
-                'leave_reason': reason,
-                'informed': None if informed is None else bool(informed),
-                'is_paid': bool(item.get('is_paid', False)),
-            }
-        defaults['notes'] = item.get('notes', '') or ''
-        # Leave marked before the day is "booked earlier"; it stays booked
-        # while it's edited later, and stops being leave if marked present.
         try:
             before = existing.get(int(emp_id))
         except (TypeError, ValueError):
             before = None
-        if status_val == 'PRESENT':
-            defaults['booked_at'] = None
-        elif before is not None and before.booked_at:
-            defaults['booked_at'] = before.booked_at
-        else:
-            defaults['booked_at'] = now if in_future else None
-
+        defaults, error = _attendance_defaults(item, before, target_date > timezone.localdate(), now)
+        if error:
+            return Response({"error": error}, status=status.HTTP_400_BAD_REQUEST)
         att, _ = Attendance.objects.update_or_create(employee_id=emp_id, date=target_date, defaults=defaults)
         saved.append(att)
 
+    return Response({"saved": AttendanceSerializer(saved, many=True).data})
+
+
+_MAX_BULK_MARKS = 2000
+
+
+@api_view(['POST'])
+@transaction.atomic
+def mark_attendance_many(request):
+    """
+    Save many attendance marks across dates and employees in one go — the
+    calendar's "select days" mode (e.g. mark the chosen days present and the
+    rest of the month absent). All or nothing: any bad mark saves none.
+    Body: { marks: [{ employee, date, status, leave_reason, informed,
+            is_paid, notes }] }
+    """
+    marks = request.data.get('marks')
+    if not isinstance(marks, list) or not marks:
+        return Response({"error": "Nothing to mark."}, status=status.HTTP_400_BAD_REQUEST)
+    if len(marks) > _MAX_BULK_MARKS:
+        return Response({"error": f"At most {_MAX_BULK_MARKS} marks at a time."}, status=status.HTTP_400_BAD_REQUEST)
+
+    parsed = []
+    for item in marks:
+        if not isinstance(item, dict):
+            return Response({"error": "Each mark must be an object."}, status=status.HTTP_400_BAD_REQUEST)
+        day = _parse_iso_date(item.get('date'))
+        if not day:
+            return Response({"error": "Each mark needs a valid date (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            emp_id = int(item.get('employee'))
+        except (TypeError, ValueError):
+            return Response({"error": "Each mark needs an employee."}, status=status.HTTP_400_BAD_REQUEST)
+        parsed.append((emp_id, day, item))
+
+    emp_ids = {e for e, _, _ in parsed}
+    known = set(Employee.objects.filter(pk__in=emp_ids).values_list('pk', flat=True))
+    if emp_ids - known:
+        return Response({"error": "Unknown employee."}, status=status.HTTP_400_BAD_REQUEST)
+
+    days = {d for _, d, _ in parsed}
+    existing = {
+        (a.employee_id, a.date): a
+        for a in Attendance.objects.filter(employee_id__in=emp_ids, date__in=days)
+    }
+    now = timezone.now()
+    today = timezone.localdate()
+    saved = []
+    for emp_id, day, item in parsed:
+        defaults, error = _attendance_defaults(item, existing.get((emp_id, day)), day > today, now)
+        if error:
+            transaction.set_rollback(True)
+            return Response({"error": error}, status=status.HTTP_400_BAD_REQUEST)
+        att, _ = Attendance.objects.update_or_create(employee_id=emp_id, date=day, defaults=defaults)
+        saved.append(att)
     return Response({"saved": AttendanceSerializer(saved, many=True).data})
 
 
@@ -4069,11 +4134,11 @@ def _resolve_inspection_vehicle(vehicle_number, make_model, details=None):
 
 def _next_inspection_number():
     """
-    Sequential 03795, 03796, ... continuing the shop's paper book from
-    INSPECTION_NUMBER_START. Derived from the current maximum the way
-    _next_estimate_number is, so deleting a sheet never reissues its number.
+    Sequential 00001, 00002, ... or, for a shop continuing a paper book, on
+    from ShopSettings.inspection_number_start. Derived from the current maximum
+    the way _next_estimate_number is, so deleting a sheet never reissues its number.
     """
-    highest = INSPECTION_NUMBER_START
+    highest = ShopSettings.load().inspection_number_start or 0
     for number in VehicleInspection.objects.exclude(inspection_number='').values_list('inspection_number', flat=True):
         digits = ''.join(ch for ch in number if ch.isdigit())
         if digits:
@@ -5473,3 +5538,99 @@ def authorised_signature(request):
         shop.save()
 
     return Response(_signature_payload(request, shop))
+
+
+# --- SHOP SETTINGS: BUSINESS PROFILE ---
+# The text fields of ShopSettings that make up the business profile, editable
+# from Options -> Business Profile. Each deployment (one per business) keeps its
+# own row, so the same code prints a different letterhead for every client.
+BUSINESS_TEXT_FIELDS = (
+    'business_name', 'short_name', 'app_name', 'tagline',
+    'address_line1', 'address_line2', 'city', 'phone', 'email', 'website',
+    'registration_no', 'invoice_terms', 'thank_you_note',
+)
+BUSINESS_MAX_LENGTHS = {
+    f.name: f.max_length for f in ShopSettings._meta.get_fields()
+    if f.name in BUSINESS_TEXT_FIELDS and getattr(f, 'max_length', None)
+}
+
+
+def _business_payload(request, shop):
+    data = {name: getattr(shop, name) for name in BUSINESS_TEXT_FIELDS}
+    logo_url = None
+    if shop.logo:
+        logo_url = shop.logo.url
+        if logo_url.startswith('/'):
+            logo_url = request.build_absolute_uri(logo_url)
+    data.update({
+        "logo_url": logo_url,
+        "inspection_number_start": shop.inspection_number_start,
+        "time_zone": settings.TIME_ZONE,
+        "updated_at": shop.updated_at,
+    })
+    return data
+
+
+@api_view(['GET', 'PATCH', 'PUT'])
+@permission_classes([AllowAny])
+def business_profile(request):
+    """
+    GET   /settings/business/ -> the business profile. Public: the login page
+          shows the name and logo before anyone signs in. Nothing in it is
+          more private than what the shop prints on every receipt.
+    PATCH /settings/business/ {field: value, ...} -> update (signed in only)
+    """
+    shop = ShopSettings.load()
+    if request.method in ('PATCH', 'PUT'):
+        if not (request.user and request.user.is_authenticated):
+            return Response({"error": "Sign in to change the business profile."}, status=status.HTTP_401_UNAUTHORIZED)
+        changed = []
+        for name in BUSINESS_TEXT_FIELDS:
+            if name not in request.data:
+                continue
+            value = request.data.get(name)
+            value = '' if value is None else str(value).strip()
+            limit = BUSINESS_MAX_LENGTHS.get(name)
+            if limit and len(value) > limit:
+                return Response({"error": f"'{name.replace('_', ' ')}' is too long ({limit} characters max)."}, status=status.HTTP_400_BAD_REQUEST)
+            setattr(shop, name, value)
+            changed.append(name)
+        if 'inspection_number_start' in request.data:
+            try:
+                start = int(request.data.get('inspection_number_start') or 0)
+            except (TypeError, ValueError):
+                return Response({"error": "The inspection start number must be a whole number."}, status=status.HTTP_400_BAD_REQUEST)
+            if start < 0:
+                return Response({"error": "The inspection start number can't be negative."}, status=status.HTTP_400_BAD_REQUEST)
+            shop.inspection_number_start = start
+            changed.append('inspection_number_start')
+        if changed:
+            shop.save(update_fields=changed + ['updated_at'])
+    return Response(_business_payload(request, shop))
+
+
+@api_view(['POST', 'DELETE'])
+def business_logo(request):
+    """
+    POST   /settings/business/logo/ multipart "logo" -> replace the logo
+    DELETE /settings/business/logo/ -> remove it (documents fall back to the default)
+    """
+    shop = ShopSettings.load()
+    if request.method == 'POST':
+        upload = request.FILES.get('logo')
+        if upload is None:
+            return Response({"error": "Choose an image file to upload."}, status=status.HTTP_400_BAD_REQUEST)
+        if upload.content_type not in SIGNATURE_TYPES:
+            return Response({"error": "The logo must be a PNG, JPG or WEBP image."}, status=status.HTTP_400_BAD_REQUEST)
+        if upload.size > SIGNATURE_MAX_BYTES:
+            return Response({"error": "The image is too large (5 MB max)."}, status=status.HTTP_400_BAD_REQUEST)
+        if shop.logo:
+            shop.logo.delete(save=False)
+        shop.logo = upload
+        shop.save()
+    else:
+        if shop.logo:
+            shop.logo.delete(save=False)
+        shop.logo = None
+        shop.save()
+    return Response(_business_payload(request, shop))

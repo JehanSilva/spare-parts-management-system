@@ -2,6 +2,8 @@ import React from "react";
 import { Sheet, Letterhead } from "./ReportDocument";
 import { INSPECTION_CATEGORIES } from "./inspectionSchema";
 import { customerDisplayName } from "./customerName";
+import { businessName } from "./business";
+import { useSettings } from "../context/SettingsContext";
 
 /**
  * Vehicle Service Record — an A4 printout for the vehicle's owner, listing
@@ -143,6 +145,7 @@ const InspectionEntry = ({ inspection }) => {
 };
 
 const VehicleServiceRecordDocument = ({ vehicle, jobs = [], inspections = [], from, to }) => {
+  const { business } = useSettings();
   const owner = vehicle.customer_details;
   const makeModel = [vehicle.make, vehicle.model].filter(Boolean).join(" ");
 
@@ -233,7 +236,7 @@ const VehicleServiceRecordDocument = ({ vehicle, jobs = [], inspections = [], fr
       )}
 
       <p className="mt-6 text-center text-[9.5px] text-gray-500">
-        Thank you for servicing your vehicle with NSS Auto Engineers.
+        {business.thank_you_note || `Thank you for servicing your vehicle with ${businessName(business)}.`}
       </p>
     </Sheet>
   );

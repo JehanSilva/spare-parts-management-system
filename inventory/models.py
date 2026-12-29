@@ -1329,6 +1329,9 @@ class ShopSettings(models.Model):
     logo = models.ImageField(upload_to='branding/', blank=True, null=True)
     invoice_terms = models.TextField(blank=True, help_text="Fine print on invoices, one term per line")
     thank_you_note = models.CharField(max_length=255, blank=True, help_text="Closing line on receipts and service records")
+    # Employees -> Daily Attendance -> "Show on home screen": the home page then
+    # lists anyone working today who isn't marked yet, until all are.
+    attendance_on_home = models.BooleanField(default=False)
     inspection_number_start = models.PositiveIntegerField(default=0, help_text="Last number used in a paper inspection book; the first digital sheet is this + 1")
 
     updated_at = models.DateTimeField(auto_now=True)

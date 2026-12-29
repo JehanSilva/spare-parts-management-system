@@ -497,7 +497,8 @@ const HomePage = () => {
            </div>
         </div>
 
-        <TodayAttendance />
+        {/* Switched on in Employees -> Daily Attendance ("Show on home screen"). */}
+        {business.attendance_on_home && <TodayAttendance />}
 
         <UpcomingCheques />
 

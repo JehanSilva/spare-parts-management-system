@@ -5565,6 +5565,7 @@ def _business_payload(request, shop):
     data.update({
         "logo_url": logo_url,
         "inspection_number_start": shop.inspection_number_start,
+        "attendance_on_home": shop.attendance_on_home,
         "time_zone": settings.TIME_ZONE,
         "updated_at": shop.updated_at,
     })
@@ -5604,6 +5605,12 @@ def business_profile(request):
                 return Response({"error": "The inspection start number can't be negative."}, status=status.HTTP_400_BAD_REQUEST)
             shop.inspection_number_start = start
             changed.append('inspection_number_start')
+        if 'attendance_on_home' in request.data:
+            value = request.data.get('attendance_on_home')
+            if not isinstance(value, bool):
+                return Response({"error": "'attendance_on_home' must be true or false."}, status=status.HTTP_400_BAD_REQUEST)
+            shop.attendance_on_home = value
+            changed.append('attendance_on_home')
         if changed:
             shop.save(update_fields=changed + ['updated_at'])
     return Response(_business_payload(request, shop))

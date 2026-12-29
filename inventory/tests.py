@@ -5307,6 +5307,14 @@ class BusinessProfileTest(TestCase):
         self.client.patch(self.url, {"email": "a@b.lk"}, format='json')
         self.assertEqual(ShopSettings.load().business_name, "Perera Auto Engineers")
 
+    def test_attendance_on_home_toggle(self):
+        self.assertFalse(self.client.get(self.url).data['attendance_on_home'])  # off by default
+        self._sign_in()
+        on = self.client.patch(self.url, {"attendance_on_home": True}, format='json')
+        self.assertTrue(on.data['attendance_on_home'])
+        self.assertTrue(ShopSettings.load().attendance_on_home)
+        self.assertEqual(self.client.patch(self.url, {"attendance_on_home": "yes"}, format='json').status_code, 400)
+
     def test_rejects_bad_values(self):
         self._sign_in()
         self.assertEqual(self.client.patch(self.url, {"short_name": "x" * 50}, format='json').status_code, 400)

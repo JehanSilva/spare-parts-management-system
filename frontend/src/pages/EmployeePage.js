@@ -16,6 +16,7 @@ import {
   createHoliday,
   updateHoliday,
   deleteHoliday,
+  updateBusinessProfile,
 } from "../services/api";
 import AlertComponent from "../components/AlertComponent";
 import ConfirmModal from "../components/ConfirmModal";
@@ -304,6 +305,23 @@ const DailyAttendanceTab = ({ notify }) => {
   const [expanded, setExpanded] = useState(null);
   const [bulkSaving, setBulkSaving] = useState(false);
 
+  // "Show on home screen": the home page lists who still needs marking today.
+  // Shop-wide, so it's saved on the server with the business profile.
+  const { business, setBusiness } = useSettings();
+  const [homeSaving, setHomeSaving] = useState(false);
+  const onHome = !!business.attendance_on_home;
+  const toggleHome = async () => {
+    setHomeSaving(true);
+    try {
+      setBusiness(await updateBusinessProfile({ attendance_on_home: !onHome }));
+      notify("success", !onHome ? "Today's attendance will show on the home screen until everyone is marked." : "Attendance no longer shows on the home screen.");
+    } catch (err) {
+      notify("error", apiError(err, "Could not change the setting."));
+    } finally {
+      setHomeSaving(false);
+    }
+  };
+
   const load = useCallback(async (d) => {
     setLoading(true);
     try {
@@ -426,6 +444,22 @@ const DailyAttendanceTab = ({ notify }) => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={toggleHome}
+            disabled={homeSaving}
+            role="switch"
+            aria-checked={onHome}
+            title={onHome ? "Showing on the home screen until everyone is marked. Click to stop." : "Show today's unmarked attendance on the home screen"}
+            className={`flex items-center gap-2 px-3 py-2 rounded-xl border text-xs font-bold transition-colors disabled:opacity-60 ${
+              onHome ? "bg-emerald-50 border-emerald-300 text-emerald-700" : "bg-white border-gray-200 text-gray-500 hover:bg-gray-50"
+            }`}
+          >
+            <span className={`relative inline-block w-8 h-[18px] rounded-full transition-colors ${onHome ? "bg-emerald-500" : "bg-gray-300"}`}>
+              <span className={`absolute top-0.5 w-3.5 h-3.5 rounded-full bg-white shadow transition-all ${onHome ? "left-4" : "left-0.5"}`} />
+            </span>
+            Show on home screen
+          </button>
           <span className="px-3 py-1.5 rounded-full bg-green-50 text-green-700 text-xs font-bold border border-green-100">{counts.present} present</span>
           <span className="px-3 py-1.5 rounded-full bg-red-50 text-red-700 text-xs font-bold border border-red-100">{counts.leave} on leave</span>
           <span className={`px-3 py-1.5 rounded-full text-xs font-bold border ${counts.unmarked ? "bg-amber-50 text-amber-700 border-amber-200" : "bg-gray-50 text-gray-500 border-gray-200"}`}>

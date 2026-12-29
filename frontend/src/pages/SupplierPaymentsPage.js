@@ -2694,8 +2694,15 @@ const SupplierPaymentsPage = () => {
               <div className="bg-white rounded-2xl border border-gray-200 p-10 text-center text-gray-500">
                 Add your bank accounts in <Link to="/options" className="font-semibold text-red-700 underline">Options</Link> first.
               </div>
+            ) : !banks.some((acct) => books.some((b) => b.bank === acct.id)) ? (
+              <div className="bg-white rounded-2xl border border-gray-200 p-10 text-center text-gray-500">
+                No cheque books yet. Add the first one with <strong>Cheque book</strong> above.
+              </div>
             ) : (
               banks
+                // Only accounts that have cheque books; an account without any
+                // has nothing to show here (it's managed in Options).
+                .filter((acct) => books.some((b) => b.bank === acct.id))
                 .filter((acct) => {
                   const t = term;
                   return !t || acct.label.toLowerCase().includes(t);

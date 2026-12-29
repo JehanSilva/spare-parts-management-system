@@ -42,6 +42,7 @@ import LeavePrompt from "../components/LeavePrompt";
 import NoImagePreview from "../components/NoImagePreview";
 import useUnsavedChangesPrompt from "../hooks/useUnsavedChangesPrompt";
 import { shopToday } from "../services/clock";
+import { businessLine, businessName } from "../components/business";
 
 // Same text as DEFAULT_QUOTATION_TERMS in inventory/models.py — keep in step.
 export const DEFAULT_TERMS = [
@@ -397,7 +398,7 @@ const QuotationPage = () => {
   const { id } = useParams();
   const navigate = useNavigate();
   const { allParts, invalidateParts } = useParts();
-  const { invoiceAccounts } = useSettings();
+  const { invoiceAccounts, business } = useSettings();
   const [q, setQ] = useState(blankQuotation);
   const [loading, setLoading] = useState(!!id);
   const [saving, setSaving] = useState(false);
@@ -609,7 +610,7 @@ const QuotationPage = () => {
       (i) => `• ${i.description}${i.part_number ? ` (${i.part_number})` : ""} × ${i.quantity} — ${lkr(i.line_total)}${i.availability ? ` [${i.availability}]` : ""}`
     );
     const text = [
-      `*NSS Auto Engineers — Quotation ${record.quotation_number}*`,
+      `*${businessName(business)} — Quotation ${record.quotation_number}*`,
       record.vehicle_number ? `Vehicle: ${record.vehicle_number}${record.make_model ? ` (${record.make_model})` : ""}` : null,
       "",
       ...lines,
@@ -618,7 +619,7 @@ const QuotationPage = () => {
       `*Total: ${lkr(record.total_amount)}*`,
       `Valid until ${niceDate(record.valid_until)}.`,
       "",
-      "NSS Auto Engineers, No. 272 Thudella, Ja-ela · +94 71 618 8187",
+      businessLine(business),
     ]
       .filter((l) => l !== null)
       .join("\n");

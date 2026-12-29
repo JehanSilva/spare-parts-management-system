@@ -1,5 +1,6 @@
 import React from "react";
-import logo from "../assets/logo.png";
+import { BusinessLogo, addressOneLine, businessName } from "./business";
+import { useSettings } from "../context/SettingsContext";
 import { shopNowLocal } from "../services/clock";
 
 /**
@@ -42,15 +43,17 @@ export const Sheet = ({ children }) => (
   </div>
 );
 
-export const Letterhead = ({ title, period, inProgress }) => (
+export const Letterhead = ({ title, period, inProgress }) => {
+  const { business } = useSettings();
+  return (
   <div className="border-b-2 border-red-600 pb-3 mb-4">
     <div className="flex justify-between items-start gap-6">
       <div className="flex items-center gap-3">
-        <img src={logo} alt="NSS Auto Engineers" className="w-24 h-auto" />
+        <BusinessLogo business={business} className="w-24 h-auto max-h-20 object-contain" />
         <div className="leading-relaxed text-gray-700">
-          <div className="font-bold text-gray-900 text-[12px]">NSS Auto Engineers</div>
-          <div>No. 272 Thudella, Ja-ela, Sri Lanka</div>
-          <div>+94 71 618 8187</div>
+          <div className="font-bold text-gray-900 text-[12px]">{businessName(business)}</div>
+          {addressOneLine(business) && <div>{addressOneLine(business)}</div>}
+          {business.phone && <div>{business.phone}</div>}
         </div>
       </div>
       <div className="text-right">
@@ -65,7 +68,8 @@ export const Letterhead = ({ title, period, inProgress }) => (
       </div>
     </div>
   </div>
-);
+  );
+};
 
 // One key figure. `tone` colours the value only, so the row stays calm.
 const Kpi = ({ label, value, sub, tone = "text-gray-900" }) => (

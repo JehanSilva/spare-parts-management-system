@@ -1,5 +1,5 @@
 import React, { forwardRef } from "react";
-import logo from "../assets/logo.png";
+import { TradeLetterhead, businessName } from "./business";
 import { useSettings } from "../context/SettingsContext";
 import {
   INSPECTION_CATEGORIES,
@@ -219,7 +219,7 @@ const SectionHeading = ({ children, action }) => (
 
 const InspectionDocument = forwardRef(({ inspection = {}, inspectionNumber = "" }, ref) => {
   // The signature uploaded in Options; without one, a blank line to sign.
-  const { signatureUrl } = useSettings();
+  const { signatureUrl, business } = useSettings();
   const {
     checklist = {}, ratings = {}, systemScan = {}, recommendations = {}, dtcCodes = [],
     customFields = {}, excludedSections = [],
@@ -278,45 +278,7 @@ const InspectionDocument = forwardRef(({ inspection = {}, inspectionNumber = "" 
       {/* ── Header: cover, vehicle, photos, ratings ─────────────────────── */}
       <section>
         {/* Letterhead, matching the estimate and the invoice. */}
-        <div className="flex items-start gap-4">
-          <div className="shrink-0 text-center" style={{ width: "92px" }}>
-            {/* Width-only sizing — a fixed box would stretch the ~2.4:1 mark. */}
-            <img src={logo} alt="" className="w-[84px] h-auto mx-auto" />
-            <div className="font-black tracking-[0.15em] text-[12px] -mt-1">NSS</div>
-          </div>
-          <div className="flex-1 text-center">
-            <h1
-              className="font-black tracking-[0.08em] leading-none text-[25px]"
-              style={{ fontFamily: "Georgia, 'Times New Roman', serif" }}
-            >
-              NSS AUTO ENGINEERS
-            </h1>
-            <p className="mt-1.5 text-[9.5px] leading-tight text-gray-900">
-              Specialist in Diesel and Petrol Engine Repairs, Radiator Cleaning &amp; Repairs, Hybrid
-              Repairs and HV Battery Reconditioning, Scanning &amp; Programming, Engine Tuneups, Auto
-              Transmission Repairs and Sales of All Kinds of Motor Spare Parts and Accessories
-            </p>
-          </div>
-        </div>
-
-        <div className="flex justify-between items-start mt-2 font-bold text-[10.5px]">
-          <div className="leading-snug">
-            <div>No. 272, Negombo Road,</div>
-            <div>Thudella, Ja-ela</div>
-          </div>
-          <div className="leading-snug">
-            <div className="flex gap-2">
-              <span className="w-16">Mobile</span>
-              <span>: 071 6188187</span>
-            </div>
-            <div className="flex gap-2">
-              <span className="w-16">Email</span>
-              <span>: info@nssauto.lk</span>
-            </div>
-          </div>
-        </div>
-
-        <div className="border-b-2 border-black mt-1.5" />
+        <TradeLetterhead business={business} />
 
         <h2 className="text-center font-bold uppercase tracking-[0.2em] text-[13px] text-gray-800 mt-3">
           Vehicle Inspection Report
@@ -594,7 +556,7 @@ const InspectionDocument = forwardRef(({ inspection = {}, inspectionNumber = "" 
           )}
           <div className="text-[10px] text-gray-800 leading-snug mt-0.5">
             <div>Authorized Signature</div>
-            <div>NSS Auto Engineers</div>
+            <div>{businessName(business)}</div>
             {inspection.inspectorName && (
               <div className="mt-0.5">Inspected by: {inspection.inspectorName}</div>
             )}

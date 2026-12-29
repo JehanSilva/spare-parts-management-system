@@ -38,6 +38,8 @@ urlpatterns = [
     path('supplier-cheques/<int:pk>/status/', views.set_supplier_cheque_status, name='set_supplier_cheque_status'),
     path('supplier-cheques/<int:pk>/delete/', views.delete_supplier_cheque, name='delete_supplier_cheque'),
     path('settings/signature/', views.authorised_signature, name='authorised_signature'),
+    path('settings/business/', views.business_profile, name='business_profile'),
+    path('settings/business/logo/', views.business_logo, name='business_logo'),
     path('cheque-banks/', views.get_cheque_banks, name='get_cheque_banks'),
     path('cheque-banks/add/', views.add_cheque_bank, name='add_cheque_bank'),
     path('cheque-banks/<int:pk>/update/', views.update_cheque_bank, name='update_cheque_bank'),
@@ -158,6 +160,7 @@ urlpatterns = [
     # Attendance
     path('attendance/', views.get_attendance_sheet, name='get_attendance_sheet'),
     path('attendance/mark/', views.mark_attendance_sheet, name='mark_attendance_sheet'),
+    path('attendance/mark-many/', views.mark_attendance_many, name='mark_attendance_many'),
     path('attendance/month/', views.get_attendance_month, name='get_attendance_month'),
     path('attendance/leave/', views.book_leave, name='book_leave'),
 

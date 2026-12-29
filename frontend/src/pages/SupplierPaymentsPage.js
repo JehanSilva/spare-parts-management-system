@@ -50,7 +50,8 @@ import {
   deleteChequeBook,
 } from "../services/api";
 import AlertComponent from "../components/AlertComponent";
-import logo from "../assets/logo.png";
+import { addressOneLine, businessName } from "../components/business";
+import { useSettings } from "../context/SettingsContext";
 import ConfirmModal from "../components/ConfirmModal";
 import { apiErrorMessage } from "../components/apiErrorMessage";
 import SupplierSelect from "../components/forms/SupplierSelect";
@@ -1846,7 +1847,7 @@ const chequesToClear = (cheques, supplierId) => {
 // Marked "not cleared" with no date to try again: waits for a manual clear.
 const isUnscheduled = (c) => chequeState(c) === "NOT_CLEARED" && !c.retry_clear_date;
 
-const buildChequeReport = ({ from, to, cheques, supplierName }) => {
+const buildChequeReport = ({ from, to, cheques, supplierName, business }) => {
   const scheduled = cheques
     .filter((c) => !isUnscheduled(c))
     .filter((c) => clearingDay(c) >= from && clearingDay(c) <= to)
@@ -1901,8 +1902,8 @@ const buildChequeReport = ({ from, to, cheques, supplierName }) => {
     .join("");
 
   const title = chequeReportFileName(from, to, supplierName);
-  // The report opens in a blank window, so the logo needs a full address.
-  const logoUrl = new URL(logo, window.location.href).href;
+  const logoUrl = business?.logo_url || "";
+  const bizName = businessName(business);
   return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${escapeHtml(title)}</title>
   <style>
     @page { size: A4; margin: 14mm; }
@@ -1943,11 +1944,11 @@ const buildChequeReport = ({ from, to, cheques, supplierName }) => {
   </style></head><body>
     <div class="head">
       <div class="brand">
-        <img src="${escapeHtml(logoUrl)}" alt="NSS Auto Engineers" />
+        ${logoUrl ? `<img src="${escapeHtml(logoUrl)}" alt="${escapeHtml(bizName)}" />` : ""}
         <div>
-          <div class="biz">NSS Auto Engineers</div>
-          <div>No. 272 Thudella, Ja-ela, Sri Lanka</div>
-          <div>+94 71 618 8187</div>
+          <div class="biz">${escapeHtml(bizName)}</div>
+          ${addressOneLine(business) ? `<div>${escapeHtml(addressOneLine(business))}</div>` : ""}
+          ${business?.phone ? `<div>${escapeHtml(business.phone)}</div>` : ""}
         </div>
       </div>
       <div class="meta">
@@ -1981,11 +1982,12 @@ const buildChequeReport = ({ from, to, cheques, supplierName }) => {
       <tbody>${unscheduled.map((c) => chequeRow(c)).join("")}</tbody></table>
     </div>` : ""}
 
-    <div class="foot">NSS Auto Engineers · Cheque clearing schedule · A cheque clears on the next banking day after its cheque date — weekends and the bank holidays (Poya, public, mercantile) in Employees → Holidays are skipped — and stays pending until that day is over. Cheques marked "not cleared" with a new date clear on that date. Cancelled cheques, cash payments and cheques that cleared before today are left out.</div>
+    <div class="foot">${escapeHtml(bizName)} · Cheque clearing schedule · A cheque clears on the next banking day after its cheque date — weekends and the bank holidays (Poya, public, mercantile) in Employees → Holidays are skipped — and stays pending until that day is over. Cheques marked "not cleared" with a new date clear on that date. Cancelled cheques, cash payments and cheques that cleared before today are left out.</div>
   </body></html>`;
 };
 
 const ChequeReportModal = ({ cheques, supplierId, supplierName, onClose, onError }) => {
+  const { business } = useSettings();
   const today = localISO();
   const [from, setFrom] = useState(today);
   const [to, setTo] = useState(addDays(today, 30));
@@ -2013,7 +2015,7 @@ const ChequeReportModal = ({ cheques, supplierId, supplierName, onClose, onError
   // names the file after it.
   const download = () => {
     if (!valid) return;
-    const html = buildChequeReport({ from, to, cheques: pool, supplierName });
+    const html = buildChequeReport({ from, to, cheques: pool, supplierName, business });
     const frame = document.createElement("iframe");
     frame.setAttribute("aria-hidden", "true");
     frame.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden;";
@@ -2692,8 +2694,15 @@ const SupplierPaymentsPage = () => {
               <div className="bg-white rounded-2xl border border-gray-200 p-10 text-center text-gray-500">
                 Add your bank accounts in <Link to="/options" className="font-semibold text-red-700 underline">Options</Link> first.
               </div>
+            ) : !banks.some((acct) => books.some((b) => b.bank === acct.id)) ? (
+              <div className="bg-white rounded-2xl border border-gray-200 p-10 text-center text-gray-500">
+                No cheque books yet. Add the first one with <strong>Cheque book</strong> above.
+              </div>
             ) : (
               banks
+                // Only accounts that have cheque books; an account without any
+                // has nothing to show here (it's managed in Options).
+                .filter((acct) => books.some((b) => b.bank === acct.id))
                 .filter((acct) => {
                   const t = term;
                   return !t || acct.label.toLowerCase().includes(t);

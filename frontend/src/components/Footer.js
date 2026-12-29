@@ -1,9 +1,11 @@
 import React from "react";
-import logo from "../assets/logo.png";
+import { BusinessLogo, BusinessMark, appName } from "./business";
+import { useSettings } from "../context/SettingsContext";
 import { shopNowLocal } from "../services/clock";
 
 const Footer = () => {
   const currentYear = shopNowLocal().getFullYear();
+  const { business } = useSettings();
 
   return (
     <footer className="py-8 px-6 bg-transparent">
@@ -15,10 +17,14 @@ const Footer = () => {
           {/* Brand Section */}
           <div className="flex items-center gap-3 relative z-10">
             <div className="p-2 bg-white rounded-xl backdrop-blur-sm border border-white/10">
-              <img src={logo} alt="NSS Auto Spares" className="w-12 h-12 object-contain" />
+              <BusinessLogo
+                business={business}
+                className="w-12 h-12 object-contain"
+                fallback={<BusinessMark business={business} className="w-12 h-12 text-sm text-red-900" />}
+              />
             </div>
             <div className="flex flex-col">
-              <h3 className="font-bold text-lg tracking-tight">NSS Auto Spares</h3>
+              <h3 className="font-bold text-lg tracking-tight">{appName(business)}</h3>
             </div>
           </div>
 

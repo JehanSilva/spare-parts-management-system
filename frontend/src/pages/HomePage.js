@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { fetchDashboardStats, fetchSupplierCheques } from "../services/api";
+import { fetchAttendanceSheet, fetchDashboardStats, fetchSupplierCheques, markAttendanceSheet } from "../services/api";
 import Footer from "../components/Footer";
 import { useSettings } from "../context/SettingsContext";
 import {
@@ -23,8 +23,145 @@ import {
   CalendarDays,
   Minimize2,
   Maximize2,
+  UserCheck,
+  CheckCheck,
+  Loader2,
+  CheckCircle2,
 } from "lucide-react";
-import { shopNowLocal } from "../services/clock";
+import { shopNowLocal, shopToday } from "../services/clock";
+import { appName } from "../components/business";
+
+// --- Today's attendance: who still needs marking. Shown until everyone
+// working today is marked, then gone until tomorrow. ---
+const QUICK_MARKS = [
+  { status: "PRESENT", label: "Present", cls: "bg-green-600 hover:bg-green-700 text-white border-green-600" },
+  { status: "HALF_DAY", label: "Half day", cls: "bg-white hover:bg-amber-50 text-amber-800 border-amber-200" },
+  { status: "SHORT_LEAVE", label: "Short leave", cls: "bg-white hover:bg-blue-50 text-blue-800 border-blue-200" },
+  { status: "ABSENT", label: "Absent", cls: "bg-white hover:bg-red-50 text-red-700 border-red-200" },
+];
+const RECHECK_MS = 10 * 60 * 1000;
+
+const TodayAttendance = () => {
+  const [sheet, setSheet] = useState(null); // { date, holiday, rows }
+  const [busy, setBusy] = useState(null); // employee id being saved, or "all"
+  const [error, setError] = useState("");
+  const [justFinished, setJustFinished] = useState(false);
+
+  // Reload whenever the shop's date may have moved on (left open overnight)
+  // or someone marked attendance elsewhere.
+  useEffect(() => {
+    let cancelled = false;
+    const load = () =>
+      fetchAttendanceSheet(shopToday())
+        .then((data) => !cancelled && setSheet(data))
+        .catch(() => !cancelled && setSheet((s) => s || { rows: [] }));
+    load();
+    const timer = setInterval(load, RECHECK_MS);
+    window.addEventListener("focus", load);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+      window.removeEventListener("focus", load);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!justFinished) return undefined;
+    const t = setTimeout(() => setJustFinished(false), 4000);
+    return () => clearTimeout(t);
+  }, [justFinished]);
+
+  if (!sheet) return null;
+  // Working today and not marked yet. A shop holiday needs no marking.
+  const pending = sheet.holiday ? [] : (sheet.rows || []).filter((r) => r.is_working_day && !r.attendance);
+
+  if (!pending.length) {
+    return justFinished ? (
+      <div className="mb-8 flex items-center gap-2 px-5 py-3 rounded-2xl bg-green-50 border border-green-200 text-green-800 text-sm font-semibold">
+        <CheckCircle2 size={18} /> Attendance is marked for everyone today.
+      </div>
+    ) : null;
+  }
+
+  const mark = async (rows, status, key) => {
+    setBusy(key);
+    setError("");
+    try {
+      const res = await markAttendanceSheet({
+        date: sheet.date,
+        attendances: rows.map((r) => ({ employee: r.employee, status })),
+      });
+      const saved = Object.fromEntries(res.saved.map((a) => [a.employee, a]));
+      const next = sheet.rows.map((r) => (saved[r.employee] ? { ...r, attendance: saved[r.employee] } : r));
+      setSheet({ ...sheet, rows: next });
+      if (!next.some((r) => r.is_working_day && !r.attendance)) setJustFinished(true);
+    } catch (err) {
+      setError(err?.response?.data?.error || "Could not save attendance. Try again.");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const dateLabel = new Date(`${sheet.date}T00:00:00`).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" });
+
+  return (
+    <div className="mb-8 bg-white rounded-3xl shadow-sm border border-amber-200 overflow-hidden">
+      <div className="px-5 py-4 bg-amber-50 border-b border-amber-100 flex flex-wrap items-center gap-3">
+        <div className="p-2 rounded-xl bg-amber-100 text-amber-700">
+          <UserCheck size={20} />
+        </div>
+        <div className="flex-1 min-w-[200px]">
+          <h2 className="font-bold text-gray-900">Mark today's attendance</h2>
+          <p className="text-sm text-gray-600">
+            {dateLabel} · {pending.length} of {sheet.rows.filter((r) => r.is_working_day).length} not marked yet
+          </p>
+        </div>
+        <button
+          onClick={() => mark(pending, "PRESENT", "all")}
+          disabled={!!busy}
+          className="flex items-center gap-2 px-4 py-2 rounded-xl bg-green-600 hover:bg-green-700 text-white text-sm font-bold disabled:opacity-50"
+        >
+          {busy === "all" ? <Loader2 size={16} className="animate-spin" /> : <CheckCheck size={16} />}
+          {pending.length === 1 ? "Mark present" : "Mark everyone present"}
+        </button>
+      </div>
+      <ul className="divide-y divide-gray-100">
+        {pending.map((r) => (
+          <li key={r.employee} className="px-5 py-3 flex flex-wrap items-center gap-3">
+            <div className="w-9 h-9 rounded-full bg-red-50 text-red-700 font-bold flex items-center justify-center shrink-0">
+              {(r.employee_name || "?").charAt(0).toUpperCase()}
+            </div>
+            <div className="flex-1 min-w-[140px]">
+              <p className="font-bold text-gray-800 leading-tight">{r.employee_name}</p>
+              {r.employee_role && <p className="text-xs text-gray-500">{r.employee_role}</p>}
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {busy === r.employee && <Loader2 size={16} className="animate-spin text-gray-400" />}
+              {QUICK_MARKS.map((q) => (
+                <button
+                  key={q.status}
+                  onClick={() => mark([r], q.status, r.employee)}
+                  disabled={!!busy}
+                  className={`px-3 py-1.5 rounded-lg border text-sm font-bold disabled:opacity-50 ${q.cls}`}
+                >
+                  {q.label}
+                </button>
+              ))}
+            </div>
+          </li>
+        ))}
+      </ul>
+      <div className="px-5 py-2.5 bg-gray-50 border-t border-gray-100 flex flex-wrap items-center justify-between gap-2 text-xs text-gray-500">
+        <span>
+          {error ? <span className="text-red-600 font-semibold">{error}</span> : "Leave details (reason, paid, informed) can be added afterwards in Employees."}
+        </span>
+        <Link to="/employees" className="font-semibold text-red-700 hover:underline flex items-center gap-1">
+          Open attendance <ArrowRight size={12} />
+        </Link>
+      </div>
+    </div>
+  );
+};
 
 // --- Upcoming cheques (today + the next 7 days) ---
 const isoDay = (d) =>
@@ -321,7 +458,7 @@ const QuickActionCard = ({ to, title, icon: Icon, colorClass, gradient, desc }) 
 
 const HomePage = () => {
   // Billing method (Options page): "Receipt" or "Invoice".
-  const { documentLabel } = useSettings();
+  const { documentLabel, business } = useSettings();
 
   // Only the stock-alert counts are shown here; revenue, best sellers and
   // supplier spending live on the Business Insights page (/insights).
@@ -343,7 +480,7 @@ const HomePage = () => {
            
            <div className="relative z-10">
               <h1 className="text-4xl font-extrabold text-gray-900 mb-2 tracking-tight">
-                Welcome to <span className="text-red-700">NSS Auto Spares</span>
+                Welcome to <span className="text-red-700">{appName(business)}</span>
               </h1>
               <p className="text-gray-500 text-lg max-w-xl">
                 Your centralized dashboard for managing inventory, tracking sales, and optimizing supply chains.
@@ -359,6 +496,9 @@ const HomePage = () => {
               </span>
            </div>
         </div>
+
+        {/* Switched on in Employees -> Daily Attendance ("Show on home screen"). */}
+        {business.attendance_on_home && <TodayAttendance />}
 
         <UpcomingCheques />
 
@@ -504,7 +644,7 @@ const HomePage = () => {
               </h3>
               <p className="text-sm text-gray-500 mt-1">
                 Build an insurance claim estimate — removing &amp; refitting, repair, paint and
-                replacing items — on the NSS Auto Engineers letterhead, or reopen a saved one.
+                replacing items — on your letterhead, or reopen a saved one.
               </p>
               <p className="text-xs text-gray-400 mt-2">
                 Every estimate is saved against its vehicle, signed automatically and ready to

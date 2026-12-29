@@ -5,6 +5,7 @@ import BillingDocument from "./BillingDocument";
 import { useSettings } from "../context/SettingsContext";
 import { billingFileName } from "./billingVehicle";
 import { updateCustomer } from "../services/api";
+import { businessName } from "./business";
 
 // Chrome won't composite a transform animation on an <svg>, so a plain
 // `animate-spin` icon freezes solid the moment html2canvas seizes the main
@@ -368,7 +369,7 @@ const openWhatsApp = (url) => {
  * host page's alert component.
  */
 const WhatsAppShareFlow = ({ sale, onClose, onAlert, onSharingChange }) => {
-  const { documentLabel } = useSettings();
+  const { documentLabel, business } = useSettings();
   const documentRef = useRef(null);
   const [step, setStep] = useState("options"); // "options" | "phone"
   const [sharing, setSharing] = useState(false);
@@ -455,7 +456,7 @@ const WhatsAppShareFlow = ({ sale, onClose, onAlert, onSharingChange }) => {
 
   const buildCaption = () => {
     let msg = `Hi ${sale.customer_name || "Customer"},\n\n` +
-      `Please see the attached receipt for your recent service at NSS Auto Engineers.\n\n` +
+      `Please see the attached receipt for your recent service at ${businessName(business)}.\n\n` +
       `Invoice: #${sale.id.substring(0, 8).toUpperCase()}`;
     if (sale.vehicle_number) {
       msg += ` | Vehicle: ${sale.vehicle_number}`;

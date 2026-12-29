@@ -849,7 +849,7 @@ const EstimatePage = () => {
                   </p>
                 )}
                 <p className="text-gray-500 mt-0.5">
-                  Build a repair estimate for an insurance claim or a customer on the NSS Auto Engineers letterhead.
+                  Build a repair estimate for an insurance claim or a customer on your letterhead.
                 </p>
               </div>
             </div>
@@ -1100,7 +1100,7 @@ const EstimatePage = () => {
                 <input
                   value={estimate.ownerPhone}
                   onChange={(e) => setField("ownerPhone", e.target.value)}
-                  placeholder="e.g. 071 618 8187"
+                  placeholder="e.g. 071 234 5678"
                   className="w-full p-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-red-500 focus:border-red-500 outline-none"
                 />
               </div>
@@ -1111,7 +1111,7 @@ const EstimatePage = () => {
                   value={estimate.ownerAddress}
                   onChange={caseOnChange(sentenceCase, (v) => setField("ownerAddress", v))}
                   rows={2}
-                  placeholder="e.g. No. 272, Negombo Road, Ja-ela"
+                  placeholder="e.g. No. 12, Main Street, Colombo"
                   className="w-full p-2.5 border border-gray-300 rounded-lg resize-none focus:ring-2 focus:ring-red-500 focus:border-red-500 outline-none"
                 />
               </div>

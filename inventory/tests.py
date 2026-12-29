@@ -16,7 +16,7 @@ from django.utils import timezone
 from datetime import date, timedelta
 from decimal import Decimal
 from .text import title_case_name
-from .models import InterchangeGroup, Part, Vehicle, Supplier, Sale, SaleItem, ActiveCart, Employee, Attendance, Payroll, Holiday, RestockRecord, Customer, CustomerVehicle, Estimate, RepairService, VehicleInspection, inspection_overall_rating, PurchaseOrder, Quotation
+from .models import InterchangeGroup, Part, Vehicle, Supplier, Sale, SaleItem, ActiveCart, Employee, Attendance, Payroll, Holiday, RestockRecord, Customer, CustomerVehicle, Estimate, RepairService, VehicleInspection, inspection_overall_rating, PurchaseOrder, Quotation, ShopSettings
 
 class PartMinimalAPITest(TestCase):
     def setUp(self):
@@ -1912,15 +1912,15 @@ class EstimateAPITest(TestCase):
     def test_owner_details_round_trip(self):
         response = self.client.post(self.create_url, self._payload(
             owner_name="Jehan Silva",
-            owner_phone="0716188187",
-            owner_address="No. 272, Negombo Road\nJa-ela",
+            owner_phone="0712345678",
+            owner_address="No. 12, Main Street\nColombo",
         ), format='json')
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertEqual(response.data['owner_name'], "Jehan Silva")
 
         fetched = self.client.get(reverse('get_estimate', kwargs={'pk': response.data['id']}))
-        self.assertEqual(fetched.data['owner_phone'], "0716188187")
-        self.assertIn("Negombo Road", fetched.data['owner_address'])
+        self.assertEqual(fetched.data['owner_phone'], "0712345678")
+        self.assertIn("Main Street", fetched.data['owner_address'])
 
     def test_notes_round_trip(self):
         note = "Please release 50% of the estimate\nbefore repairs begin."
@@ -3042,6 +3042,10 @@ class VehicleInspectionAPITest(TestCase):
         self.client = APIClient()
         self.user = User.objects.create_user(username='inspector', password='pw')
         self.client.force_authenticate(user=self.user)
+        # This shop continues a paper book that ended at 3794.
+        shop = ShopSettings.load()
+        shop.inspection_number_start = 3794
+        shop.save()
 
     def _payload(self, **overrides):
         payload = {
@@ -3082,6 +3086,13 @@ class VehicleInspectionAPITest(TestCase):
         self.client.post(reverse('create_inspection'), self._payload(), format='json')
         self.assertEqual(CustomerVehicle.objects.filter(vehicle_number='WP CAL-3421').count(), 1)
         self.assertEqual(existing.inspections.count(), 1)
+
+    def test_a_new_business_starts_at_one(self):
+        shop = ShopSettings.load()
+        shop.inspection_number_start = 0
+        shop.save()
+        first = self.client.post(reverse('create_inspection'), self._payload(), format='json')
+        self.assertEqual(first.data['inspection_number'], '00001')
 
     def test_the_number_continues_the_paper_series(self):
         first = self.client.post(reverse('create_inspection'), self._payload(), format='json')
@@ -4023,6 +4034,41 @@ class AttendanceAPITest(TestCase):
     def _mark(self, *rows, day="2026-05-26"):
         return self.client.post(reverse('mark_attendance_sheet'), {"date": day, "attendances": list(rows)}, format='json')
 
+    def _mark_many(self, marks):
+        return self.client.post(reverse('mark_attendance_many'), {"marks": marks}, format='json')
+
+    def test_mark_many_across_days_and_employees(self):
+        response = self._mark_many([
+            {"employee": self.john.id, "date": "2026-05-25", "status": "PRESENT"},
+            {"employee": self.john.id, "date": "2026-05-26", "status": "PRESENT"},
+            {"employee": self.john.id, "date": "2026-05-27", "status": "ABSENT"},
+            {"employee": self.jane.id, "date": "2026-05-25", "status": "ABSENT"},
+        ])
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        self.assertEqual(len(response.data['saved']), 4)
+        john = dict(Attendance.objects.filter(employee=self.john).values_list('date', 'status'))
+        self.assertEqual([john[date(2026, 5, d)] for d in (25, 26, 27)], ["PRESENT", "PRESENT", "ABSENT"])
+        absent = Attendance.objects.get(employee=self.jane)
+        self.assertEqual((absent.status, absent.is_paid, absent.informed), ("ABSENT", False, None))
+
+    def test_mark_many_is_all_or_nothing(self):
+        response = self._mark_many([
+            {"employee": self.john.id, "date": "2026-05-25", "status": "PRESENT"},
+            {"employee": self.john.id, "date": "2026-05-26", "status": "NAPPING"},
+        ])
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(Attendance.objects.exists())
+        self.assertEqual(self._mark_many([{"employee": 99999, "date": "2026-05-25", "status": "PRESENT"}]).status_code, 400)
+        self.assertEqual(self._mark_many([{"employee": self.john.id, "date": "soon", "status": "PRESENT"}]).status_code, 400)
+        self.assertEqual(self._mark_many([]).status_code, 400)
+
+    def test_mark_many_present_clears_booked_leave(self):
+        Attendance.objects.create(employee=self.john, date=date(2026, 5, 25), status="ABSENT",
+                                  informed=True, is_paid=True, booked_at=timezone.now())
+        self._mark_many([{"employee": self.john.id, "date": "2026-05-25", "status": "PRESENT"}])
+        att = Attendance.objects.get(employee=self.john)
+        self.assertEqual((att.status, att.booked_at, att.is_paid), ("PRESENT", None, False))
+
     def test_sheet_lists_everyone_with_no_marks_yet(self):
         Holiday.objects.create(date="2026-05-26", name="Test Poya", holiday_type="POYA")
         data = self.client.get(reverse('get_attendance_sheet'), {"date": "2026-05-26"}).data
@@ -4554,7 +4600,7 @@ class ChequeBankAPITest(TestCase):
     def test_bank_account_fields_and_label(self):
         full = self._bank(
             name=" Commercial  Bank ", bank_code="7056", branch="Ja-Ela", branch_code="123",
-            account_name="NSS Auto Spares", account_number="1234567", notes="Main account",
+            account_name="Perera Auto Spares", account_number="1234567", notes="Main account",
         )
         self.assertEqual(full["name"], "Commercial Bank")
         self.assertEqual(full["label"], "Commercial Bank – Ja-Ela (A/C 1234567)")
@@ -5210,6 +5256,81 @@ class QuotationAPITest(TestCase):
         self.assertTrue(any('in stock' in w for w in res.data['warnings']))
         self.assertTrue(any('overall discount' in w for w in res.data['warnings']))
         self.assertEqual(Quotation.objects.get().status, 'CONVERTED')
+
+
+@override_settings(
+    MEDIA_ROOT=tempfile.mkdtemp(),
+    STORAGES={
+        "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+        "staticfiles": {"BACKEND": "django.core.files.storage.StaticFilesStorage"},
+    },
+)
+class BusinessProfileTest(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.url = reverse('business_profile')
+        self.logo_url = reverse('business_logo')
+
+    def _sign_in(self):
+        self.client.force_authenticate(user=User.objects.create_user(username="owner", password="pw"))
+
+    def test_read_without_signing_in(self):
+        # The login page shows the name and logo before anyone signs in.
+        response = self.client.get(self.url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['business_name'], '')
+        self.assertIsNone(response.data['logo_url'])
+        self.assertIn('time_zone', response.data)
+
+    def test_changing_it_needs_sign_in(self):
+        response = self.client.patch(self.url, {"business_name": "Hijack"}, format='json')
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(ShopSettings.load().business_name, '')
+        self.assertEqual(self.client.post(self.logo_url, {}).status_code, 401)
+
+    def test_update_fields(self):
+        self._sign_in()
+        response = self.client.patch(self.url, {
+            "business_name": "  Perera Auto Engineers ",
+            "phone": "+94 71 234 5678",
+            "invoice_terms": "Thanks.\nNo refunds.",
+            "inspection_number_start": "120",
+            "not_a_field": "ignored",
+        }, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        shop = ShopSettings.load()
+        self.assertEqual(shop.business_name, "Perera Auto Engineers")
+        self.assertEqual(shop.phone, "+94 71 234 5678")
+        self.assertEqual(shop.invoice_terms, "Thanks.\nNo refunds.")
+        self.assertEqual(shop.inspection_number_start, 120)
+        # Fields not sent are left alone.
+        self.client.patch(self.url, {"email": "a@b.lk"}, format='json')
+        self.assertEqual(ShopSettings.load().business_name, "Perera Auto Engineers")
+
+    def test_attendance_on_home_toggle(self):
+        self.assertFalse(self.client.get(self.url).data['attendance_on_home'])  # off by default
+        self._sign_in()
+        on = self.client.patch(self.url, {"attendance_on_home": True}, format='json')
+        self.assertTrue(on.data['attendance_on_home'])
+        self.assertTrue(ShopSettings.load().attendance_on_home)
+        self.assertEqual(self.client.patch(self.url, {"attendance_on_home": "yes"}, format='json').status_code, 400)
+
+    def test_rejects_bad_values(self):
+        self._sign_in()
+        self.assertEqual(self.client.patch(self.url, {"short_name": "x" * 50}, format='json').status_code, 400)
+        self.assertEqual(self.client.patch(self.url, {"inspection_number_start": "abc"}, format='json').status_code, 400)
+        self.assertEqual(self.client.patch(self.url, {"inspection_number_start": -1}, format='json').status_code, 400)
+
+    def test_logo_upload_and_remove(self):
+        self._sign_in()
+        bad = self.client.post(self.logo_url, {"logo": SimpleUploadedFile("x.txt", b"hi", content_type="text/plain")}, format='multipart')
+        self.assertEqual(bad.status_code, 400)
+        up = self.client.post(self.logo_url, {"logo": SimpleUploadedFile("logo.png", TINY_PNG, content_type="image/png")}, format='multipart')
+        self.assertEqual(up.status_code, 200, up.data)
+        self.assertIn('/branding/', up.data['logo_url'])
+        self.assertIn('/branding/', self.client.get(self.url).data['logo_url'])
+        gone = self.client.delete(self.logo_url)
+        self.assertIsNone(gone.data['logo_url'])
 
 
 @override_settings(

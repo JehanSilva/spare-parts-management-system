@@ -6,6 +6,7 @@ import {
   deleteEmployee,
   fetchAttendanceSheet,
   markAttendanceSheet,
+  markAttendanceMany,
   bookLeave,
   fetchAttendanceMonth,
   fetchPayroll,
@@ -15,6 +16,7 @@ import {
   createHoliday,
   updateHoliday,
   deleteHoliday,
+  updateBusinessProfile,
 } from "../services/api";
 import AlertComponent from "../components/AlertComponent";
 import ConfirmModal from "../components/ConfirmModal";
@@ -42,9 +44,15 @@ import {
   CheckCheck,
   X,
   CalendarPlus,
+  MousePointerClick,
+  Download,
 } from "lucide-react";
 import { useReactToPrint } from "react-to-print";
 import { shopNowLocal, shopToday } from "../services/clock";
+import { addressOneLine, appName, shortName } from "../components/business";
+import { Letterhead } from "../components/ReportDocument";
+import { documentFileName } from "../components/billingVehicle";
+import { useSettings } from "../context/SettingsContext";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 // Attendance statuses. "worked" mirrors inventory/payroll.py.
@@ -297,6 +305,23 @@ const DailyAttendanceTab = ({ notify }) => {
   const [expanded, setExpanded] = useState(null);
   const [bulkSaving, setBulkSaving] = useState(false);
 
+  // "Show on home screen": the home page lists who still needs marking today.
+  // Shop-wide, so it's saved on the server with the business profile.
+  const { business, setBusiness } = useSettings();
+  const [homeSaving, setHomeSaving] = useState(false);
+  const onHome = !!business.attendance_on_home;
+  const toggleHome = async () => {
+    setHomeSaving(true);
+    try {
+      setBusiness(await updateBusinessProfile({ attendance_on_home: !onHome }));
+      notify("success", !onHome ? "Today's attendance will show on the home screen until everyone is marked." : "Attendance no longer shows on the home screen.");
+    } catch (err) {
+      notify("error", apiError(err, "Could not change the setting."));
+    } finally {
+      setHomeSaving(false);
+    }
+  };
+
   const load = useCallback(async (d) => {
     setLoading(true);
     try {
@@ -419,6 +444,22 @@ const DailyAttendanceTab = ({ notify }) => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={toggleHome}
+            disabled={homeSaving}
+            role="switch"
+            aria-checked={onHome}
+            title={onHome ? "Showing on the home screen until everyone is marked. Click to stop." : "Show today's unmarked attendance on the home screen"}
+            className={`flex items-center gap-2 px-3 py-2 rounded-xl border text-xs font-bold transition-colors disabled:opacity-60 ${
+              onHome ? "bg-emerald-50 border-emerald-300 text-emerald-700" : "bg-white border-gray-200 text-gray-500 hover:bg-gray-50"
+            }`}
+          >
+            <span className={`relative inline-block w-8 h-[18px] rounded-full transition-colors ${onHome ? "bg-emerald-500" : "bg-gray-300"}`}>
+              <span className={`absolute top-0.5 w-3.5 h-3.5 rounded-full bg-white shadow transition-all ${onHome ? "left-4" : "left-0.5"}`} />
+            </span>
+            Show on home screen
+          </button>
           <span className="px-3 py-1.5 rounded-full bg-green-50 text-green-700 text-xs font-bold border border-green-100">{counts.present} present</span>
           <span className="px-3 py-1.5 rounded-full bg-red-50 text-red-700 text-xs font-bold border border-red-100">{counts.leave} on leave</span>
           <span className={`px-3 py-1.5 rounded-full text-xs font-bold border ${counts.unmarked ? "bg-amber-50 text-amber-700 border-amber-200" : "bg-gray-50 text-gray-500 border-gray-200"}`}>
@@ -870,6 +911,133 @@ const CellEditorModal = ({ employee, date, attendance, holiday, isWorkingDay, on
   );
 };
 
+// One employee's month in numbers: days worked, paid / unpaid / uninformed
+// leave on scheduled days, and scheduled days up to today still unmarked.
+const attendanceTotals = (emp, days, holidaysByDate, today) => {
+  const t = { worked: 0, paid: 0, unpaid: 0, uninformed: 0, unmarked: 0 };
+  days.forEach(({ date, weekday }) => {
+    if (emp.date_joined && date < emp.date_joined) return;
+    const rec = emp.records[date];
+    const scheduled = emp.working_days.includes(weekday) && !holidaysByDate[date];
+    if (!rec) {
+      if (scheduled && date <= today) t.unmarked += 1;
+      return;
+    }
+    const worked = STATUS_BY_VALUE[rec.status]?.worked ?? 0;
+    t.worked += worked;
+    if (!scheduled) return;
+    const leave = 1 - worked;
+    if (leave > 0) {
+      if (rec.is_paid) t.paid += leave;
+      else t.unpaid += leave;
+      if (rec.informed === false) t.uninformed += leave;
+    }
+  });
+  return t;
+};
+
+// ─── Printable monthly attendance sheet (A4 landscape) ──────────────────────
+const AttendanceSheetDocument = React.forwardRef(({ data, holidaysByDate, period, today }, ref) => {
+  const monthName = `${MONTHS[period.month - 1]} ${period.year}`;
+  const holidays = data.holidays || [];
+  const cellStyle = { border: "1px solid #d1d5db", padding: "2px 0", textAlign: "center" };
+  const statusInk = { PRESENT: "#166534", HALF_DAY: "#92400e", SHORT_LEAVE: "#1e40af", ABSENT: "#b91c1c" };
+  return (
+    <div
+      ref={ref}
+      className="report-doc attendance-doc bg-white text-black"
+      style={{ fontFamily: "Helvetica, Arial, sans-serif", fontSize: "9px", padding: "0" }}
+    >
+      <Letterhead title="Attendance Sheet" period={monthName} />
+      <table style={{ width: "100%", borderCollapse: "collapse", tableLayout: "fixed" }}>
+        <colgroup>
+          <col style={{ width: "34mm" }} />
+          {data.days.map((d) => <col key={d.date} />)}
+          <col style={{ width: "11mm" }} />
+          <col style={{ width: "11mm" }} />
+          <col style={{ width: "11mm" }} />
+          <col style={{ width: "11mm" }} />
+        </colgroup>
+        <thead>
+          <tr style={{ background: "#f3f4f6" }}>
+            <th style={{ ...cellStyle, textAlign: "left", padding: "3px 4px" }}>Employee</th>
+            {data.days.map(({ date, weekday }) => (
+              <th key={date} style={{ ...cellStyle, background: holidaysByDate[date] ? "#fde68a" : undefined }}>
+                <div style={{ fontSize: "7px", color: "#6b7280", fontWeight: 600 }}>{weekday.slice(0, 2)}</div>
+                <div>{Number(date.slice(8))}</div>
+              </th>
+            ))}
+            <th style={cellStyle}>Worked</th>
+            <th style={cellStyle}>Paid lv</th>
+            <th style={cellStyle}>Unpaid</th>
+            <th style={cellStyle}>Not inf.</th>
+          </tr>
+        </thead>
+        <tbody>
+          {data.employees.map((emp) => {
+            const t = attendanceTotals(emp, data.days, holidaysByDate, today);
+            return (
+              <tr key={emp.id}>
+                <td style={{ ...cellStyle, textAlign: "left", padding: "3px 4px" }}>
+                  <div style={{ fontWeight: 700 }}>{emp.name}</div>
+                  {emp.role && <div style={{ fontSize: "7.5px", color: "#6b7280" }}>{emp.role}</div>}
+                </td>
+                {data.days.map(({ date, weekday }) => {
+                  const rec = emp.records[date];
+                  const st = rec && STATUS_BY_VALUE[rec.status];
+                  const notEmployed = emp.date_joined && date < emp.date_joined;
+                  const holiday = holidaysByDate[date];
+                  const working = emp.working_days.includes(weekday);
+                  let bg;
+                  if (!rec && holiday) bg = "#fef3c7";
+                  else if (!rec && !working) bg = "#e5e7eb";
+                  return (
+                    <td key={date} style={{ ...cellStyle, background: bg, fontWeight: 700, color: st ? statusInk[rec.status] : "#9ca3af" }}>
+                      {notEmployed ? "–" : st ? st.short : ""}
+                      {rec && rec.status !== "PRESENT" && rec.is_paid && <sup style={{ fontSize: "6px" }}>₨</sup>}
+                    </td>
+                  );
+                })}
+                <td style={{ ...cellStyle, fontWeight: 700 }}>{fmtDays(t.worked)}</td>
+                <td style={cellStyle}>{fmtDays(t.paid)}</td>
+                <td style={cellStyle}>{fmtDays(t.unpaid)}</td>
+                <td style={cellStyle}>{fmtDays(t.uninformed)}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+
+      <div style={{ marginTop: "6px", display: "flex", flexWrap: "wrap", gap: "12px", color: "#374151" }}>
+        {STATUSES.map((st) => (
+          <span key={st.value}><strong style={{ color: statusInk[st.value] }}>{st.short}</strong> = {st.label}</span>
+        ))}
+        <span><span style={{ display: "inline-block", width: "9px", height: "9px", background: "#fef3c7", border: "1px solid #d1d5db", verticalAlign: "middle" }} /> Holiday</span>
+        <span><span style={{ display: "inline-block", width: "9px", height: "9px", background: "#e5e7eb", border: "1px solid #d1d5db", verticalAlign: "middle" }} /> Day off</span>
+        <span>₨ = paid leave</span>
+        <span>Blank = not marked</span>
+      </div>
+
+      {holidays.length > 0 && (
+        <div style={{ marginTop: "4px", color: "#374151" }}>
+          <strong>Holidays: </strong>
+          {holidays
+            .map((h) => `${Number(h.date.slice(8))} ${MONTHS[period.month - 1].slice(0, 3)} — ${h.name || HOLIDAY_LABEL[h.holiday_type]}`)
+            .join(" · ")}
+        </div>
+      )}
+
+      <div style={{ marginTop: "28px", display: "flex", justifyContent: "space-between", gap: "40px" }}>
+        {["Prepared by", "Checked by", "Approved by"].map((label) => (
+          <div key={label} style={{ flex: 1, borderTop: "1px solid #6b7280", paddingTop: "3px", textAlign: "center", color: "#374151" }}>
+            {label}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+});
+
 const MonthCalendarTab = ({ period, setPeriod, notify }) => {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -877,6 +1045,20 @@ const MonthCalendarTab = ({ period, setPeriod, notify }) => {
   const [holidayDate, setHolidayDate] = useState(null);
   const [leaveFor, setLeaveFor] = useState(null); // { employeeId?, date? } while booking leave
   const today = shopToday();
+  // "Select days" mode: tick many boxes, then mark them all at once (and
+  // optionally the rest of each person's unmarked days absent).
+  const [selectMode, setSelectMode] = useState(false);
+  const [selected, setSelected] = useState(() => new Set()); // "employeeId|date"
+  const [anchor, setAnchor] = useState(null); // last box clicked, for shift-click ranges
+  const [bulkConfirm, setBulkConfirm] = useState(null); // { marks, summary } awaiting confirmation
+  const [bulkSaving, setBulkSaving] = useState(false);
+  const { business } = useSettings();
+  const sheetRef = useRef(null);
+  const printSheet = useReactToPrint({
+    contentRef: sheetRef,
+    documentTitle: documentFileName(shortName(business), "Attendance Sheet", `${MONTHS[period.month - 1]} ${period.year}`),
+    pageStyle: "@page { size: A4 landscape; margin: 8mm; } body { margin: 0; }",
+  });
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -907,60 +1089,172 @@ const MonthCalendarTab = ({ period, setPeriod, notify }) => {
       }),
     }));
 
-  const totals = (emp) => {
-    const t = { worked: 0, paid: 0, unpaid: 0, uninformed: 0, unmarked: 0 };
-    (data?.days || []).forEach(({ date, weekday }) => {
-      if (emp.date_joined && date < emp.date_joined) return;
-      const rec = emp.records[date];
-      const scheduled = emp.working_days.includes(weekday) && !holidaysByDate[date];
-      if (!rec) {
-        if (scheduled && date <= today) t.unmarked += 1;
-        return;
-      }
-      const worked = STATUS_BY_VALUE[rec.status]?.worked ?? 0;
-      t.worked += worked;
-      if (!scheduled) return;
-      const leave = 1 - worked;
-      if (leave > 0) {
-        if (rec.is_paid) t.paid += leave;
-        else t.unpaid += leave;
-        if (rec.informed === false) t.uninformed += leave;
-      }
-    });
-    return t;
-  };
+  const totals = (emp) => attendanceTotals(emp, data?.days || [], holidaysByDate, today);
 
   const cellEmployee = cell && data?.employees.find((e) => e.id === cell.employeeId);
 
+  // --- Select days ---
+  const selKey = (employeeId, date) => `${employeeId}|${date}`;
+  const weekdayOf = useMemo(() => Object.fromEntries((data?.days || []).map((d) => [d.date, d.weekday])), [data]);
+  // A box that can be marked in bulk: employed by then and not in the future
+  // (days ahead are booked as leave instead).
+  const markable = (emp, date) => !(emp.date_joined && date < emp.date_joined) && date <= today;
+  // A scheduled working day: one of their working days and not a holiday.
+  const scheduled = (emp, date) => emp.working_days.includes(weekdayOf[date]) && !holidaysByDate[date];
+  // The days the "N unmarked" count is made of.
+  const unmarkedDays = (emp) =>
+    (data?.days || []).map((d) => d.date).filter((date) => markable(emp, date) && scheduled(emp, date) && !emp.records[date]);
+
+  const exitSelect = () => {
+    setSelectMode(false);
+    setSelected(new Set());
+    setAnchor(null);
+  };
+
+  const onSelectCell = (emp, date, shiftKey) => {
+    if (!markable(emp, date)) return;
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (shiftKey && anchor && anchor.employeeId === emp.id && anchor.date !== date) {
+        // Every working day between the two boxes; days off and holidays in
+        // between are left out (tick them one by one if they did come in).
+        const [from, to] = anchor.date < date ? [anchor.date, date] : [date, anchor.date];
+        data.days.forEach(({ date: d }) => {
+          if (d >= from && d <= to && markable(emp, d) && scheduled(emp, d)) next.add(selKey(emp.id, d));
+        });
+      } else {
+        const key = selKey(emp.id, date);
+        if (next.has(key)) next.delete(key);
+        else next.add(key);
+      }
+      return next;
+    });
+    setAnchor({ employeeId: emp.id, date });
+  };
+
+  // Clicking a name ticks all their unmarked days (or unticks them all).
+  const onSelectEmployee = (emp) => {
+    const keys = unmarkedDays(emp).map((d) => selKey(emp.id, d));
+    if (!keys.length) return;
+    setSelected((prev) => {
+      const next = new Set(prev);
+      const all = keys.every((k) => next.has(k));
+      keys.forEach((k) => (all ? next.delete(k) : next.add(k)));
+      return next;
+    });
+  };
+
+  const selectedByEmployee = useMemo(() => {
+    const map = new Map();
+    selected.forEach((key) => {
+      const [id, date] = key.split("|");
+      const empId = Number(id);
+      if (!map.has(empId)) map.set(empId, []);
+      map.get(empId).push(date);
+    });
+    return map;
+  }, [selected]);
+
+  // Build the marks, with a per-person summary for the confirmation.
+  const planBulk = (status, restAbsent) => {
+    const marks = [];
+    const summary = [];
+    selectedByEmployee.forEach((dates, empId) => {
+      const emp = data.employees.find((e) => e.id === empId);
+      if (!emp) return;
+      dates.forEach((date) => marks.push({ employee: empId, date, status }));
+      const chosen = new Set(dates);
+      const rest = restAbsent ? unmarkedDays(emp).filter((d) => !chosen.has(d)) : [];
+      rest.forEach((date) => marks.push({ employee: empId, date, status: "ABSENT" }));
+      summary.push({ name: emp.name, chosen: dates.length, rest: rest.length });
+    });
+    return { marks, summary, status, restAbsent };
+  };
+
+  const runBulk = async ({ marks, summary, status, restAbsent }) => {
+    setBulkConfirm(null);
+    setBulkSaving(true);
+    try {
+      const res = await markAttendanceMany(marks);
+      setData((d) => ({
+        ...d,
+        employees: d.employees.map((e) => {
+          const mine = res.saved.filter((a) => a.employee === e.id);
+          if (!mine.length) return e;
+          const records = { ...e.records };
+          mine.forEach((a) => (records[a.date] = a));
+          return { ...e, records };
+        }),
+      }));
+      const chosen = summary.reduce((n, s) => n + s.chosen, 0);
+      const rest = summary.reduce((n, s) => n + s.rest, 0);
+      const label = STATUS_BY_VALUE[status]?.label.toLowerCase() || status;
+      notify("success", `Saved: ${chosen} ${label}${restAbsent ? `, ${rest} absent` : ""}.`);
+      exitSelect();
+    } catch (err) {
+      notify("error", apiError(err, "Could not save attendance."));
+    } finally {
+      setBulkSaving(false);
+    }
+  };
+
+  const askBulk = (status, restAbsent = false) => setBulkConfirm(planBulk(status, restAbsent));
+
   return (
     <div className="space-y-4">
-      <div className="bg-white p-4 rounded-2xl border border-gray-100 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div className="flex flex-wrap items-center gap-3">
+      <div className="bg-white p-4 rounded-2xl border border-gray-100 shadow-sm space-y-3">
+        <div className="flex flex-wrap items-center gap-2">
           <MonthNav value={period} onChange={setPeriod} />
-          <button
-            onClick={() => setLeaveFor({})}
-            disabled={!data}
-            className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold text-sm disabled:opacity-40"
-          >
-            <CalendarPlus size={16} /> Book leave
-          </button>
+          <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
+            <button
+              onClick={() => setLeaveFor({})}
+              disabled={!data || selectMode}
+              className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold text-sm disabled:opacity-40"
+            >
+              <CalendarPlus size={16} /> Book leave
+            </button>
+            <button
+              onClick={() => (selectMode ? exitSelect() : setSelectMode(true))}
+              disabled={!data}
+              className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-sm border disabled:opacity-40 ${
+                selectMode ? "bg-gray-900 text-white border-gray-900" : "bg-white text-gray-800 border-gray-200 hover:bg-gray-50"
+              }`}
+            >
+              {selectMode ? <X size={16} /> : <MousePointerClick size={16} />} {selectMode ? "Done selecting" : "Select days"}
+            </button>
+            <button
+              onClick={() => printSheet()}
+              disabled={!data || loading || !data.employees.length}
+              className="flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-sm border bg-white text-gray-800 border-gray-200 hover:bg-gray-50 disabled:opacity-40"
+              title="Download the month's attendance sheet (A4 landscape PDF)"
+            >
+              <Download size={16} /> Download sheet
+            </button>
+          </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-gray-600 pt-3 border-t border-gray-100">
           {STATUSES.map((s) => (
             <span key={s.value} className="flex items-center gap-1.5">
-              <span className={`w-6 h-6 rounded-md flex items-center justify-center font-bold ${s.cell}`}>{s.short}</span>
+              <span className={`w-5 h-5 rounded-md flex items-center justify-center font-bold text-[11px] ${s.cell}`}>{s.short}</span>
               {s.label}
             </span>
           ))}
-          <span className="flex items-center gap-1.5"><span className="w-6 h-6 rounded-md bg-amber-200" /> Holiday</span>
-          <span className="flex items-center gap-1.5"><span className="w-6 h-6 rounded-md bg-gray-200" /> Day off</span>
+          <span className="flex items-center gap-1.5"><span className="w-5 h-5 rounded-md bg-amber-200" /> Holiday</span>
+          <span className="flex items-center gap-1.5"><span className="w-5 h-5 rounded-md bg-gray-200" /> Day off</span>
           <span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-red-600" /> Not informed</span>
           <span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-blue-600" /> Booked earlier</span>
+          <span className="flex items-center gap-1.5"><span className="text-[10px] font-bold">₨</span> Paid leave</span>
         </div>
       </div>
+      {selectMode ? (
+        <p className="text-xs px-3 py-2 rounded-xl bg-red-50 text-red-800 border border-red-100">
+          <strong>Selecting days:</strong> click boxes to tick them, <strong>Shift-click</strong> to tick every working day in between, or click a <strong>name</strong> to tick all their unmarked days. Then mark them all at once below — <strong>Present + rest absent</strong> also marks each person's other unmarked working days up to today as absent.
+        </p>
+      ) : (
       <p className="text-xs text-gray-500 px-1">
-        Click a <strong>date</strong> to mark it as a holiday (Poya, public, shop closed…). Click any <strong>box</strong> to mark or change attendance — including future days, to book leave someone asked for. Use <strong>Book leave</strong> for several days at once.
+        Click a <strong>date</strong> to mark it as a holiday (Poya, public, shop closed…). Click any <strong>box</strong> to mark or change attendance — including future days, to book leave someone asked for. Use <strong>Book leave</strong> for several days at once, or <strong>Select days</strong> to mark many boxes together.
       </p>
+      )}
 
       {loading || !data ? (
         <div className="p-16 text-center text-gray-400 bg-white rounded-2xl border border-gray-100">
@@ -968,19 +1262,30 @@ const MonthCalendarTab = ({ period, setPeriod, notify }) => {
         </div>
       ) : (
         <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-x-auto">
-          <table className="border-collapse text-xs">
+          {/* Fixed layout: the name and totals columns get set widths and the
+              days share what's left, so a whole month fits the page; narrow
+              screens scroll sideways instead of squashing it. */}
+          <table className="w-full min-w-[960px] table-fixed border-collapse text-xs">
+            <colgroup>
+              <col className="w-[150px]" />
+              {data.days.map((d) => <col key={d.date} />)}
+              <col className="w-[54px]" />
+              <col className="w-[50px]" />
+              <col className="w-[50px]" />
+              <col className="w-[50px]" />
+            </colgroup>
             <thead>
               <tr>
-                <th className="sticky left-0 z-10 bg-white p-2 text-left font-bold text-gray-600 min-w-[160px] border-b border-gray-200">Employee</th>
+                <th className="sticky left-0 z-10 bg-white p-2 text-left font-bold text-gray-600 border-b border-gray-200">Employee</th>
                 {data.days.map(({ date, weekday }) => {
                   const h = holidaysByDate[date];
                   const day = Number(date.slice(8));
                   return (
-                    <th key={date} className="p-0.5 border-b border-gray-200">
+                    <th key={date} className="px-px py-0.5 border-b border-gray-200">
                       <button
                         onClick={() => setHolidayDate(date)}
                         title={h ? `${HOLIDAY_LABEL[h.holiday_type]}${h.name ? ` — ${h.name}` : ""}${h.is_paid ? "" : " (unpaid for daily staff)"}` : "Mark as holiday"}
-                        className={`w-8 rounded-md py-1 flex flex-col items-center leading-tight hover:ring-2 hover:ring-amber-300 ${h ? "bg-amber-200 text-amber-900" : date === today ? "bg-red-600 text-white" : "text-gray-600"
+                        className={`w-full rounded-md py-1 flex flex-col items-center leading-tight hover:ring-2 hover:ring-amber-300 ${h ? "bg-amber-200 text-amber-900" : date === today ? "bg-red-600 text-white" : "text-gray-600"
                           }`}
                       >
                         <span className="text-[9px] font-semibold opacity-70">{weekday.slice(0, 2)}</span>
@@ -989,10 +1294,10 @@ const MonthCalendarTab = ({ period, setPeriod, notify }) => {
                     </th>
                   );
                 })}
-                <th className="p-2 border-b border-gray-200 text-gray-600 font-bold whitespace-nowrap" title="Days worked">Worked</th>
-                <th className="p-2 border-b border-gray-200 text-gray-600 font-bold whitespace-nowrap" title="Paid leave days">Paid lv</th>
-                <th className="p-2 border-b border-gray-200 text-gray-600 font-bold whitespace-nowrap" title="Unpaid leave days">Unpaid</th>
-                <th className="p-2 border-b border-gray-200 text-gray-600 font-bold whitespace-nowrap" title="Leave not informed">Not inf.</th>
+                <th className="px-1 py-2 border-b border-gray-200 text-gray-600 font-bold text-[11px] whitespace-nowrap" title="Days worked">Worked</th>
+                <th className="px-1 py-2 border-b border-gray-200 text-gray-600 font-bold text-[11px] whitespace-nowrap" title="Paid leave days">Paid lv</th>
+                <th className="px-1 py-2 border-b border-gray-200 text-gray-600 font-bold text-[11px] whitespace-nowrap" title="Unpaid leave days">Unpaid</th>
+                <th className="px-1 py-2 border-b border-gray-200 text-gray-600 font-bold text-[11px] whitespace-nowrap" title="Leave not informed">Not inf.</th>
               </tr>
             </thead>
             <tbody>
@@ -1001,7 +1306,17 @@ const MonthCalendarTab = ({ period, setPeriod, notify }) => {
                 return (
                   <tr key={emp.id} className="border-b border-gray-100 last:border-0">
                     <td className="sticky left-0 z-10 bg-white p-2">
-                      <p className="font-bold text-gray-800 truncate max-w-[150px]">{emp.name}</p>
+                      {selectMode ? (
+                        <button
+                          onClick={() => onSelectEmployee(emp)}
+                          title="Tick all their unmarked days"
+                          className="font-bold text-gray-800 truncate max-w-full block text-left hover:text-red-700 hover:underline"
+                        >
+                          {emp.name}
+                        </button>
+                      ) : (
+                      <p className="font-bold text-gray-800 truncate">{emp.name}</p>
+                      )}
                       <p className="text-[10px] text-gray-400">
                         {emp.role}
                         {t.unmarked > 0 && <span className="text-amber-600 font-semibold"> · {t.unmarked} unmarked</span>}
@@ -1018,15 +1333,17 @@ const MonthCalendarTab = ({ period, setPeriod, notify }) => {
                       else if (h) cls = "bg-amber-100";
                       else if (!working) cls = "bg-gray-100";
                       else if (date > today) cls = "bg-white border border-gray-100";
+                      const isSelected = selectMode && selected.has(selKey(emp.id, date));
+                      if (isSelected) cls += " ring-2 ring-red-600 ring-offset-1";
                       return (
-                        <td key={date} className="p-0.5">
+                        <td key={date} className="px-px py-0.5">
                           <button
-                            disabled={notEmployed}
-                            onClick={() => setCell({ employeeId: emp.id, date })}
+                            disabled={notEmployed || (selectMode && !markable(emp, date))}
+                            onClick={(e) => (selectMode ? onSelectCell(emp, date, e.shiftKey) : setCell({ employeeId: emp.id, date }))}
                             title={rec ? `${s?.label}${rec.status !== "PRESENT" ? ` — ${leaveSummary(rec)}` : ""}${rec.notes ? ` — ${rec.notes}` : ""}` : h ? HOLIDAY_LABEL[h.holiday_type] : working ? "Not marked" : "Day off"}
-                            className={`relative w-8 h-8 rounded-md font-bold flex items-center justify-center hover:ring-2 hover:ring-red-300 disabled:opacity-30 disabled:hover:ring-0 ${cls}`}
+                            className={`relative w-full h-8 rounded-md font-bold flex items-center justify-center hover:ring-2 hover:ring-red-300 disabled:opacity-30 disabled:hover:ring-0 ${cls}`}
                           >
-                            {notEmployed ? "–" : s ? s.short : ""}
+                            {notEmployed ? "–" : s ? s.short : isSelected ? <Check size={14} className="text-red-600" /> : ""}
                             {rec && rec.status !== "PRESENT" && rec.informed === false && (
                               <span className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-red-600" />
                             )}
@@ -1040,10 +1357,10 @@ const MonthCalendarTab = ({ period, setPeriod, notify }) => {
                         </td>
                       );
                     })}
-                    <td className="p-2 text-center font-bold text-gray-800">{fmtDays(t.worked)}</td>
-                    <td className="p-2 text-center font-semibold text-blue-700">{fmtDays(t.paid)}</td>
-                    <td className="p-2 text-center font-semibold text-red-700">{fmtDays(t.unpaid)}</td>
-                    <td className="p-2 text-center font-semibold text-red-700">{fmtDays(t.uninformed)}</td>
+                    <td className="px-1 py-2 text-center font-bold text-gray-800">{fmtDays(t.worked)}</td>
+                    <td className="px-1 py-2 text-center font-semibold text-blue-700">{fmtDays(t.paid)}</td>
+                    <td className="px-1 py-2 text-center font-semibold text-red-700">{fmtDays(t.unpaid)}</td>
+                    <td className="px-1 py-2 text-center font-semibold text-red-700">{fmtDays(t.uninformed)}</td>
                   </tr>
                 );
               })}
@@ -1052,6 +1369,69 @@ const MonthCalendarTab = ({ period, setPeriod, notify }) => {
           <p className="px-3 py-2 text-[11px] text-gray-400 border-t border-gray-100">₨ = paid leave. Empty dashed box = working day not marked yet (counted as present in payroll).</p>
         </div>
       )}
+
+      {data && (
+        <div className="hidden">
+          <AttendanceSheetDocument ref={sheetRef} data={data} holidaysByDate={holidaysByDate} period={period} today={today} />
+        </div>
+      )}
+
+      {selectMode && selected.size > 0 && (
+        <div className="sticky bottom-4 z-20 bg-gray-900 text-white rounded-2xl shadow-xl p-3 flex flex-wrap items-center gap-2">
+          <span className="text-sm font-bold px-2">
+            {selected.size} day{selected.size === 1 ? "" : "s"} selected
+            {selectedByEmployee.size > 1 && <span className="font-normal text-gray-300"> · {selectedByEmployee.size} employees</span>}
+          </span>
+          <div className="flex flex-wrap items-center gap-2 ml-auto">
+            <button
+              onClick={() => askBulk("PRESENT", true)}
+              disabled={bulkSaving}
+              className="px-3 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-sm font-bold disabled:opacity-50"
+              title="Mark the ticked days present and every other unmarked working day up to today absent"
+            >
+              Present + rest absent
+            </button>
+            <button onClick={() => askBulk("PRESENT")} disabled={bulkSaving} className="px-3 py-2 rounded-xl bg-green-600 hover:bg-green-700 text-sm font-bold disabled:opacity-50">
+              Present
+            </button>
+            <button onClick={() => askBulk("HALF_DAY")} disabled={bulkSaving} className="px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-sm font-bold disabled:opacity-50">
+              Half day
+            </button>
+            <button onClick={() => askBulk("ABSENT")} disabled={bulkSaving} className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-sm font-bold disabled:opacity-50">
+              Absent
+            </button>
+            <button onClick={() => { setSelected(new Set()); setAnchor(null); }} disabled={bulkSaving} className="px-3 py-2 rounded-xl text-sm font-semibold text-gray-300 hover:text-white disabled:opacity-50">
+              Clear
+            </button>
+            {bulkSaving && <Loader2 size={16} className="animate-spin" />}
+          </div>
+        </div>
+      )}
+      <ConfirmModal
+        isOpen={!!bulkConfirm}
+        tone="info"
+        title={bulkConfirm?.restAbsent ? "Mark present, and the rest absent?" : `Mark ${STATUS_BY_VALUE[bulkConfirm?.status]?.label.toLowerCase() || ""}?`}
+        confirmLabel="Yes, mark them"
+        message={
+          bulkConfirm && (
+            <>
+              {bulkConfirm.summary.map((s) => (
+                <span key={s.name} className="block">
+                  <strong>{s.name}</strong>: {s.chosen} {STATUS_BY_VALUE[bulkConfirm.status]?.label.toLowerCase()}
+                  {bulkConfirm.restAbsent && `, ${s.rest} absent`}
+                </span>
+              ))}
+              {bulkConfirm.restAbsent && (
+                <span className="block mt-2 text-sm text-gray-500">
+                  "Absent" covers their other working days up to today that aren't marked yet — unpaid, and you can change any of them afterwards. Days off, holidays, booked leave and future days aren't touched.
+                </span>
+              )}
+            </>
+          )
+        }
+        onConfirm={() => runBulk(bulkConfirm)}
+        onCancel={() => setBulkConfirm(null)}
+      />
 
       {cell && cellEmployee && (
         <CellEditorModal
@@ -1185,6 +1565,7 @@ const AdjustPayrollModal = ({ record, onClose, onSaved, notify }) => {
 };
 
 const SalarySlip = React.forwardRef(({ record, period }, ref) => {
+  const { business } = useSettings();
   const emp = record.employee_details || {};
   const row = (label, value, cls = "") => (
     <div className={`flex justify-between py-1.5 text-sm ${cls}`}>
@@ -1196,8 +1577,8 @@ const SalarySlip = React.forwardRef(({ record, period }, ref) => {
     <div ref={ref} className="p-10 text-gray-800 font-sans bg-white relative max-w-3xl mx-auto">
       <div className="flex justify-between items-start border-b-2 border-gray-800 pb-4">
         <div>
-          <h1 className="text-2xl font-black uppercase">NSS Auto Spares</h1>
-          <p className="text-xs text-gray-600 mt-1">No. 272 Thudella, Ja-ela · +94 71 618 8187</p>
+          <h1 className="text-2xl font-black uppercase">{appName(business)}</h1>
+          <p className="text-xs text-gray-600 mt-1">{[addressOneLine(business), business.phone].filter(Boolean).join(" · ")}</p>
         </div>
         <div className="text-right">
           <h2 className="text-lg font-bold uppercase">Salary Slip</h2>

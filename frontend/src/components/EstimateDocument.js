@@ -1,7 +1,7 @@
 import React, { forwardRef } from "react";
 import { invoiceBankRows } from "./bankDetails";
 import { useSettings } from "../context/SettingsContext";
-import logo from "../assets/logo.png";
+import { TradeLetterhead, businessName } from "./business";
 
 // The four task groups an estimate is built from, in the order they print.
 // Labour is quoted in hours; replacing items are quoted per unit, so that
@@ -203,13 +203,13 @@ const Fact = ({ label, value }) => (
 );
 
 /**
- * Printable insurance repair estimate on the NSS Auto Engineers letterhead.
+ * Printable insurance repair estimate on the business letterhead.
  * Rendered from the form on the Estimates page; the proprietor's signature is
  * applied automatically.
  */
 const EstimateDocument = forwardRef(({ estimate }, ref) => {
   // The signature uploaded in Options; without one, a blank line to sign.
-  const { invoiceAccounts, signatureUrl } = useSettings();
+  const { invoiceAccounts, signatureUrl, business } = useSettings();
   const bankAccounts = invoiceBankRows(invoiceAccounts);
   const {
     date,
@@ -294,47 +294,7 @@ const EstimateDocument = forwardRef(({ estimate }, ref) => {
       }}
     >
       {/* ── LETTERHEAD ──────────────────────────────────────────────────── */}
-      <div className="flex items-start gap-4">
-        <div className="shrink-0 text-center" style={{ width: "92px" }}>
-          {/* Width-only sizing — html2canvas ignores object-fit and would
-              stretch the ~2.4:1 mark to fill a fixed box. */}
-          <img src={logo} alt="" className="w-[84px] h-auto mx-auto" />
-          <div className="font-black tracking-[0.15em] text-[12px] -mt-1">NSS</div>
-        </div>
-
-        <div className="flex-1 text-center">
-          <h1
-            className="font-black tracking-[0.08em] leading-none text-[25px]"
-            style={{ fontFamily: "Georgia, 'Times New Roman', serif" }}
-          >
-            NSS AUTO ENGINEERS
-          </h1>
-          <p className="mt-1.5 text-[9.5px] leading-tight text-gray-900">
-            Specialist in Diesel and Petrol Engine Repairs, Radiator Cleaning &amp; Repairs, Hybrid
-            Repairs and HV Battery Reconditioning, Scanning &amp; Programming, Engine Tuneups, Auto
-            Transmission Repairs and Sales of All Kinds of Motor Spare Parts and Accessories
-          </p>
-        </div>
-      </div>
-
-      <div className="flex justify-between items-start mt-2 font-bold text-[10.5px]">
-        <div className="leading-snug">
-          <div>No. 272, Negombo Road,</div>
-          <div>Thudella, Ja-ela</div>
-        </div>
-        <div className="leading-snug">
-          <div className="flex gap-2">
-            <span className="w-16">Mobile</span>
-            <span>: 071 6188187</span>
-          </div>
-          <div className="flex gap-2">
-            <span className="w-16">Email</span>
-            <span>: info@nssauto.lk</span>
-          </div>
-        </div>
-      </div>
-
-      <div className="border-b-2 border-black mt-1.5" />
+      <TradeLetterhead business={business} />
 
       {/* ── ADDRESSEE ───────────────────────────────────────────────────── */}
       {/* The date rides in the heading's row rather than claiming one of its
@@ -487,7 +447,7 @@ const EstimateDocument = forwardRef(({ estimate }, ref) => {
         )}
         <div className="text-[10.5px] text-gray-800 leading-snug mt-0.5">
           <div>Authorized Signature</div>
-          <div>NSS Auto Engineers</div>
+          <div>{businessName(business)}</div>
         </div>
       </div>
     </div>

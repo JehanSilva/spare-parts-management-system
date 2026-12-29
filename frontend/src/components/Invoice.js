@@ -1,6 +1,6 @@
 import React, { forwardRef } from "react";
 import { paymentMethodText } from "./paymentMethod";
-import logo from "../assets/logo.png";
+import { BusinessContactBlock, BusinessLogo, invoiceTerms } from "./business";
 import { getVehicleInfo } from "./billingVehicle";
 import { invoiceBankRows } from "./bankDetails";
 import { useSettings } from "../context/SettingsContext";
@@ -22,7 +22,7 @@ const MetaRow = ({ label, value }) => (
 // and html2canvas (for the WhatsApp share image). That rules out CSS filters,
 // object-fit and box-shadows, which html2canvas silently drops.
 const Invoice = forwardRef(({ sale, cartItems }, ref) => {
-  const { invoiceAccounts } = useSettings();
+  const { invoiceAccounts, business } = useSettings();
   const bankAccounts = invoiceBankRows(invoiceAccounts);
   const formatAmount = (amount) =>
     new Intl.NumberFormat("en-LK", {
@@ -120,15 +120,7 @@ const Invoice = forwardRef(({ sale, cartItems }, ref) => {
       : "Paid In Full";
 
   // The fine-print terms, run together as one paragraph.
-  const footerNotes = [
-    "Thanks for your business.",
-    "Please retain this invoice for warranty claims.",
-    "No refunds or returns on electrical parts.",
-    "Goods remain the property of NSS Auto Engineers until paid in full.",
-    "This is a system-generated invoice and does not require a signature.",
-  ]
-    .filter(Boolean)
-    .join(" ");
+  const footerNotes = invoiceTerms(business).join(" ");
 
   return (
     <div
@@ -143,25 +135,11 @@ const Invoice = forwardRef(({ sale, cartItems }, ref) => {
     >
       {/* ── HEADER ──────────────────────────────────────────────────────── */}
       <div className="flex justify-between items-start">
-        {/* Width-only sizing (never a fixed box): the mark is roughly 2.4:1 and
-            html2canvas ignores object-fit when rasterizing this invoice for the
-            WhatsApp share, so a fixed height would come out stretched even
-            though the browser letterboxes it correctly.
-
-            The artwork also carries empty canvas around the ink — it measures
-            771x324 but the red mark only occupies x 102-642, y 57-293. That
-            padding scales with the image, so at w-28 it renders as 15px left,
-            8px top and 5px bottom, pushing the mark out of line with the
-            address block below. These margins cancel it so the *ink* sits
-            flush, and are tied to both this asset and the w-28 width: changing
-            either one invalidates them. The right side is left alone since
-            nothing aligns to it. */}
-        <img
-          src={logo}
-          alt="NSS Auto Engineers"
-          className="w-28 h-auto"
-          style={{ marginLeft: "-15px", marginTop: "-8px", marginBottom: "-5px" }}
-        />
+        {/* Width-only sizing (never a fixed box): html2canvas ignores
+            object-fit when rasterizing this invoice for the WhatsApp share, so
+            a fixed height would come out stretched. With no logo uploaded the
+            name below carries the letterhead on its own. */}
+        <BusinessLogo business={business} className="w-28 h-auto max-h-24 object-contain" fallback={<div />} />
 
         <div className="text-right">
           <div className="text-3xl font-bold tracking-tight leading-none">INVOICE</div>
@@ -172,10 +150,7 @@ const Invoice = forwardRef(({ sale, cartItems }, ref) => {
       {/* COMPANY + BALANCE DUE */}
       <div className="flex justify-between items-start mt-4">
         <div className="text-gray-800 leading-relaxed">
-          <div className="font-bold text-gray-900">NSS Auto Engineers</div>
-          <div>No. 272 Thudella</div>
-          <div>Ja-ela, Sri Lanka</div>
-          <div>+94 71 618 8187</div>
+          <BusinessContactBlock business={business} />
         </div>
 
         {showDue && (
